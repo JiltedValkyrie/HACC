@@ -26,4 +26,14 @@ Full `224 x 168` tilecut RTT shader passes upscaled cleanly to `640 x 480`:
 | :---: | :---: |
 | ![PVR2 Comic Ink 60 FPS](../docs/media/comic-60.png) | ![PVR2 Thermal Bloom 60 FPS](../docs/media/thermal-60.png) |
 
+## Twin Sun Late Evening Sand Planet Bloom (`examples/tatooine_bloom_640/main.c`)
+
+Native `640 x 480` cinema preset (`29.9 FPS`, `23.74 ms` GPU, `6.75 ms` serial CPU, `10.52 ms` overlapped SH-4) combining `hacc_bloom_wide_t`, dual-bank `sh4der_mist` desert haze, `sh4der_torch` hotspots, opposite top-down fill lighting, and `sh4der_lens` film grain (`3D` source models/textures by **[rajafauzan on CGTrader](https://www.cgtrader.com/designers/rajafauzan)**, not redistributed):
+
+| Raw `640 x 480` Scene | Twin Sun Late Evening Bloom + Mist + Film Grain (`29.9 FPS`) |
+| :---: | :---: |
+| ![Twin Sun Sand Planet Raw](../docs/media/twin-sun-sand-planet-raw.png) | ![Twin Sun Late Evening Sand Planet Bloom](../docs/media/twin-sun-sand-planet-bloom.png) |
+
+Full configuration guide: [Twin Sun Late Evening Sand Planet Bloom](twin-sun-bloom-guide.md).
+
 For exact millisecond breakdowns and silicon ALU measurements behind these captures, see [Benchmarks](benchmarks.md).

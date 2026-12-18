@@ -108,9 +108,50 @@ int main(void) {
         }
     }
 
+    /* Test 8: Reusable perf HUD 100ms cadence, GPU discount clamp, ring wrap, font width */
+    {
+        hacc_hud_t hud;
+        int changed;
+
+        hacc_hud_reset(&hud);
+        hacc_hud_set_gpu_discount(&hud, 300u);
+        if (hacc_hud_discount_gpu(&hud, 200u) != 0u ||
+            hacc_hud_discount_gpu(&hud, 1500u) != 1200u) {
+            printf("FAIL hud discount clamp\n");
+            errs++;
+        }
+        changed = hacc_hud_sample_mem(&hud, 100000ULL, 4000u, 12300u, 400u,
+                                      3072u, 16384u, 2048u, 8192u);
+        if (!changed || hud.hist_count != 1u || hud.last_gpu_us != 12000u) {
+            printf("FAIL hud first sample\n");
+            errs++;
+        }
+        changed = hacc_hud_sample_mem(&hud, 150000ULL, 8000u, 20300u, 400u,
+                                      3072u, 16384u, 2048u, 8192u);
+        if (changed || hud.hist_count != 1u) {
+            printf("FAIL hud 100ms gate\n");
+            errs++;
+        }
+        changed = hacc_hud_sample_mem(&hud, 200000ULL, 6000u, 14300u, 398u,
+                                      3072u, 16384u, 2048u, 8192u);
+        if (!changed || hud.hist_count != 2u || hud.last_cpu_us != 7000u ||
+            hud.last_gpu_us != 17000u) {
+            printf("FAIL hud 100ms avg update\n");
+            errs++;
+        }
+        for (uint32_t k = 0u; k < HACC_HUD_HIST + 5u; k++) {
+            hacc_hud_sample_mem(&hud, 300000ULL + (uint64_t)k * 100000ULL,
+                                5000u, 10300u, 600u, 4096u, 16384u, 4096u, 8192u);
+        }
+        if (hud.hist_count != HACC_HUD_HIST || hacc_saira20_measure(hud.line_mem) == 0u) {
+            printf("FAIL hud wrap/measure\n");
+            errs++;
+        }
+    }
+
     if (errs != 0u) {
         return 1;
     }
-    printf("test_hacc_asm: ALL 7 SUITES PASS\n");
+    printf("test_hacc_asm: ALL 8 SUITES PASS\n");
     return 0;
 }

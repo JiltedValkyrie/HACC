@@ -732,6 +732,44 @@
       "asm_template": ""
     },
     {
+      "id": "MF_WideCinemaBloom",
+      "category": "effects",
+      "header": "hacc/effects/bloom_wide.h",
+      "inputs": [
+        {
+          "name": "SceneHiTex",
+          "type": "sampler2D"
+        },
+        {
+          "name": "Threshold",
+          "type": "vec3",
+          "default": "0.85,0.80,0.80"
+        },
+        {
+          "name": "MidTint",
+          "type": "vec3",
+          "default": "1.0,0.92,0.88"
+        },
+        {
+          "name": "WideTint",
+          "type": "vec3",
+          "default": "0.82,0.52,0.58"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
+      "tsp_layers": 15,
+      "requires_rtt": true,
+      "asm_template": ""
+    },
+    {
       "id": "CustomHaccAsm",
       "category": "asm",
       "header": "hacc/core/asm.h",

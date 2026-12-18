@@ -49,3 +49,19 @@ Verified via 32-bit `ARGB8888` FB readback (`PM_RGB0888` + `CFG2 = 0x00000006`, 
 - `2`-reg `ACC2` dot product `((A * k(B)) >> 8) * k(C) >> 8`: **`err=0`** against SH-4 reference.
 - `3`-layer saturating subtract `max(A - B, 0)`: **`err=0`** against SH-4 reference.
 - Multi-kick `PVR_ISP_START` shader re-execution (`32 x 32` tile): **`65 us` per kick** with zero TA geometry resubmission.
+
+## 5. Native `640 x 480` Twin Sun Late Evening Bloom (`examples/tatooine_bloom_640/main.c`)
+
+Measured over `30` seconds on retail Dreamcast (`ta_errs = 0 0 0 0 0 0`, `opb_sw = 2708`, clean exit to `dcload-ip`):
+
+| Metric | Measured (`Holly 2.42`) |
+| --- | --- |
+| Raw `640 x 480` Calibration (`Pass 5` only) | `4.93 ms` CPU (`4,931 us`), `11.48 ms` GPU (`11,480 us`) |
+| Bloom `Pass 0..4` (`96x64` -> `48x32` -> `24x16` -> `12x8` -> `48x32`) | `813 us` + `248 us` + `92 us` + `50 us` + `130 us` = `1.33 ms` GPU |
+| Bloom `Pass 5` (`640 x 480` + Mist + Hotspots + Grain + HUD) | `22.29 ms` GPU (`HUD_GPU_DISCOUNT = 472 us`) |
+| **SH-4 Parallel Hero 2-Light (`16,223` verts)** | **`10.52 ms`** (`10,522 us` — 100% hidden behind `Pass 5`) |
+| **Total SH-4 Serial Submit (`Pass 0..5`)** | **`6.75 ms`** (`6,754 us`) |
+| **Total Discounted GPU (`6` passes)** | **`23.74 ms`** (`23,739 us`) |
+| **Live 30s Run (`900` frames)** | **`29.9 FPS`** (`30,018 ms` wall time, `3.6 / 16 MB` RAM, `7.6 / 8 MB` VRAM) |
+
+Recommended setup parameters: [Twin Sun Late Evening Sand Planet Bloom](twin-sun-bloom-guide.md).

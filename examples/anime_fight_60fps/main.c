@@ -25,6 +25,7 @@
 #include "hacc/core/pass.h"
 #include "hacc/effects/vol_cloud.h"
 #include "hacc/effects/cel_ink.h"
+#include "hacc/ui/perf_hud.h"
 #include <sh4zam/shz_sh4zam.h>
 #include <arch/timer.h>
 #include <stdint.h>
@@ -64,15 +65,6 @@
 #define V_CLD_0             (2.0f / (float)CLOUD_TEX_SIDE)
 #define U_CLD_1             ((float)(CLOUD_W - 2u) / (float)CLOUD_TEX_SIDE)
 #define V_CLD_1             ((float)(CLOUD_H - 2u) / (float)CLOUD_TEX_SIDE)
-
-#define FONT_TEX_SIDE       256u
-#define FONT_BYTES          (FONT_TEX_SIDE * FONT_TEX_SIDE * 2u)
-#define GLYPH_W             12u
-#define GLYPH_BOLD_W        13u
-#define GLYPH_H             24u
-#define GLYPH_CELL_W        16u
-#define FONT_FIRST_CH       32u
-#define FONT_LAST_CH        127u
 
 #define CFG2_565_NODITHER   0x00000001u
 #define SCREEN_TW           20u
@@ -163,15 +155,13 @@ typedef struct {
 } fighter_pose_t;
 
 static uint16_t noise_ram[NOISE_SIDE * NOISE_SIDE] __attribute__((aligned(32)));
-static uint16_t font_ram[FONT_TEX_SIDE * FONT_TEX_SIDE] __attribute__((aligned(32)));
-static uint16_t glyph_tmp[GLYPH_W * GLYPH_H];
 static frame_buf_t frame_buf[2];
+static hacc_hud_t perf_hud;
 
 static pvr_ptr_t tex_noise;
 static pvr_ptr_t rtt_cloud;
 static pvr_ptr_t rtt_scene;
 static pvr_ptr_t rtt_post;
-static pvr_ptr_t font_tex;
 
 static sh4der_tilecut_t cut;
 static hacc_fx_vol_cloud_t shdr_cloud;
@@ -184,9 +174,6 @@ static pvr_poly_hdr_t hdr_cloud_sea;
 static pvr_poly_hdr_t hdr_cloud_fg;
 static pvr_poly_hdr_t hdr_present_op;
 static pvr_poly_hdr_t hdr_hud_op;
-static pvr_poly_hdr_t hdr_hud_font;
-
-static char hud_perf_line[64];
 
 static uint32_t clamp_u8(float v) {
     if (v <= 0.0f) {
@@ -256,44 +243,9 @@ static void build_noise_texture(void) {
     pvr_txr_load(noise_ram, tex_noise, NOISE_BYTES);
 }
 
-static void build_font_atlas(void) {
-    uint32_t i;
-    uint32_t c;
-    uint32_t x;
-    uint32_t y;
-
-    for (i = 0u; i < FONT_TEX_SIDE * FONT_TEX_SIDE; i++) {
-        font_ram[i] = 0x0000u;
-    }
-    for (c = FONT_FIRST_CH; c < FONT_LAST_CH; c++) {
-        const uint32_t idx = c - FONT_FIRST_CH;
-        const uint32_t col = idx & 15u;
-        const uint32_t row = idx >> 4;
-        const uint32_t bx = col * GLYPH_CELL_W;
-        const uint32_t by = row * GLYPH_H;
-
-        for (i = 0u; i < GLYPH_W * GLYPH_H; i++) {
-            glyph_tmp[i] = 0x0000u;
-        }
-        bfont_draw(glyph_tmp, GLYPH_W, false, c);
-        for (y = 0u; y < GLYPH_H; y++) {
-            const uint32_t dst_row = (by + y) * FONT_TEX_SIDE + bx;
-
-            for (x = 0u; x < GLYPH_W; x++) {
-                if (glyph_tmp[y * GLYPH_W + x] != 0u) {
-                    font_ram[dst_row + x] = 0xffffu;
-                    font_ram[dst_row + x + 1u] = 0xffffu;
-                }
-            }
-        }
-    }
-    pvr_txr_load(font_ram, font_tex, FONT_BYTES);
-}
-
 static void compile_all_headers(void) {
     pvr_poly_cxt_t cxt;
     const int fmt565 = PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED;
-    const int font_fmt = PVR_TXRFMT_ARGB4444 | PVR_TXRFMT_NONTWIDDLED;
 
     hacc_fx_vol_cloud_init(&shdr_cloud, tex_noise, (int)NOISE_SIDE, (int)NOISE_SIDE);
     hacc_fx_cel_ink_init(&shdr_cel, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
@@ -343,46 +295,6 @@ static void compile_all_headers(void) {
     cxt.txr.env = PVR_TXRENV_REPLACE;
     cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
     pvr_poly_compile(&hdr_present_op, &cxt);
-
-    pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, font_fmt,
-                     (int)FONT_TEX_SIDE, (int)FONT_TEX_SIDE,
-                     font_tex, PVR_FILTER_NONE);
-    cxt.gen.culling = PVR_CULLING_NONE;
-    cxt.gen.alpha = PVR_ALPHA_ENABLE;
-    cxt.txr.alpha = PVR_TXRALPHA_ENABLE;
-    cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
-    cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
-    cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-    cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
-    cxt.blend.src = PVR_BLEND_SRCALPHA;
-    cxt.blend.dst = PVR_BLEND_INVSRCALPHA;
-    pvr_poly_compile(&hdr_hud_font, &cxt);
-}
-
-static void draw_text(float x, float y, float cw, float ch, float z,
-                      uint32_t argb, const char *s) {
-    const float inv = 1.0f / (float)FONT_TEX_SIDE;
-    uint32_t sq = sh4der_sqsend_begin();
-
-    sq = sh4der_sqsend_hdr(sq, &hdr_hud_font);
-    while (*s) {
-        const uint32_t ch_code = (uint32_t)(uint8_t)(*s++);
-
-        if (ch_code > FONT_FIRST_CH && ch_code < FONT_LAST_CH) {
-            const uint32_t idx = ch_code - FONT_FIRST_CH;
-            const float u0 = (float)((idx & 15u) * GLYPH_CELL_W) * inv;
-            const float u1 = (float)((idx & 15u) * GLYPH_CELL_W + GLYPH_BOLD_W) * inv;
-            const float v0 = (float)((idx >> 4) * GLYPH_H) * inv;
-            const float v1 = (float)((idx >> 4) * GLYPH_H + GLYPH_H) * inv;
-
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     x,      y,      z, u0, v0, argb);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     x + cw, y,      z, u1, v0, argb);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     x,      y + ch, z, u0, v1, argb);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL, x + cw, y + ch, z, u1, v1, argb);
-        }
-        x += cw;
-    }
-    sh4der_sqsend_end(sq);
 }
 
 static void build_cam_basis(cam_basis_t *cam, shz_vec3_t pos, shz_vec3_t target,
@@ -1175,13 +1087,13 @@ static void render_post_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *g
     hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
 }
 
-static void kick_screen_present(const frame_buf_t *fb, uint32_t *cpu_us) {
+static void kick_screen_present(const frame_buf_t *fb, int show_hud, uint32_t *cpu_us) {
     static const char *const act_labels[5] = {
-        "ACT 1: POWER UP & CLASH",
-        "ACT 2: VOLUMETRIC CLOUD FIGHT",
-        "ACT 3: KI BLAST COUNTER",
-        "ACT 4: MEGA FACE PUNCH!",
-        "ACT 5: CLOUD-SMASH FINISH"
+        "HACC CLOUDS+CEL | ACT 1: POWER UP & CLASH",
+        "HACC CLOUDS+CEL | ACT 2: VOLUMETRIC CLOUD FIGHT",
+        "HACC CLOUDS+CEL | ACT 3: KI BLAST COUNTER",
+        "HACC CLOUDS+CEL | ACT 4: MEGA FACE PUNCH!",
+        "HACC CLOUDS+CEL | ACT 5: CLOUD-SMASH FINISH"
     };
     const uint32_t act = (fb->act < 5u) ? fb->act : 4u;
     uint64_t t0;
@@ -1193,65 +1105,24 @@ static void kick_screen_present(const frame_buf_t *fb, uint32_t *cpu_us) {
     pvr_list_begin(PVR_LIST_OP_POLY);
     hacc_sq_rect(&hdr_present_op, 0.0f, 0.0f, SCR_W, SCR_H, 1.0f,
                  U_DISP_0, V_DISP_0, U_DISP_1, V_DISP_1, COL_WHITE, COL_WHITE);
-    hacc_sq_rect(&hdr_hud_op, 0.0f, 0.0f, SCR_W, 64.0f, 10.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
-    hacc_sq_rect(&hdr_hud_op, 0.0f, 64.0f, SCR_W, 67.0f, 11.0f,
+    hacc_sq_rect(&hdr_hud_op, 12.0f, 444.0f, 444.0f, 446.0f, 11.0f,
                  0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
-    hacc_sq_rect(&hdr_hud_op, 12.0f, 444.0f, 412.0f, 446.0f, 11.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
-    hacc_sq_rect(&hdr_hud_op, 12.0f, 446.0f, 412.0f, 476.0f, 10.0f,
+    hacc_sq_rect(&hdr_hud_op, 12.0f, 446.0f, 444.0f, 472.0f, 10.0f,
                  0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
     pvr_list_finish();
 
+    t1 = timer_us_gettime64();
     pvr_list_begin(PVR_LIST_TR_POLY);
-    draw_text(14.0f,   6.0f, 13.0f, 24.0f, 20.0f, COL_HUD_TITLE,
-              "HACC: VOL CLOUDS + CEL-INK + SH4 OVERLAP");
-    draw_text(14.0f,  35.0f, 13.0f, 24.0f, 20.0f, COL_HUD_TEXT, hud_perf_line);
-    draw_text(20.0f, 448.0f, 13.0f, 24.0f, 20.0f, COL_HUD_ACT,  act_labels[act]);
+    hacc_hud_draw_text(&perf_hud, 20.0f, 449.0f, 20.0f, COL_HUD_ACT, act_labels[act]);
+    if (show_hud) {
+        hacc_hud_draw(&perf_hud, 25.0f);
+    }
     pvr_list_finish();
 
     sh4der_pvrx_scene_finish();
-    t1 = timer_us_gettime64();
     if (cpu_us) {
         *cpu_us = (uint32_t)(t1 - t0);
     }
-}
-
-static char *put_str(char *p, const char *s) {
-    while (*s) {
-        *p++ = *s++;
-    }
-    return p;
-}
-
-static char *put_uint(char *p, uint32_t v) {
-    char buf[12];
-    uint32_t n = 0u;
-
-    if (v == 0u) {
-        *p++ = '0';
-        return p;
-    }
-    while (v > 0u) {
-        buf[n++] = (char)('0' + (v % 10u));
-        v /= 10u;
-    }
-    while (n > 0u) {
-        *p++ = buf[--n];
-    }
-    return p;
-}
-
-static char *put_ms(char *p, uint32_t us) {
-    const uint32_t cs = (us + 5u) / 10u;
-    const uint32_t whole = cs / 100u;
-    const uint32_t frac = cs % 100u;
-
-    p = put_uint(p, whole);
-    *p++ = '.';
-    *p++ = (char)('0' + (frac / 10u));
-    *p++ = (char)('0' + (frac % 10u));
-    return p;
 }
 
 static void calibrate_pipeline(void) {
@@ -1270,21 +1141,21 @@ static void calibrate_pipeline(void) {
     uint32_t sub_avg;
     uint32_t wait_avg;
     uint32_t gpu_avg;
-    uint32_t fps;
-    char *p = hud_perf_line;
+    uint32_t g_nohud = 0u;
+    uint32_t g_hud = 0u;
+    pvr_stats_t st;
 
     sim_and_build_frame(138u, &frame_buf[0]);
     for (k = 0u; k < CAL_FRAMES; k++) {
         uint32_t c0 = 0u, g0 = 0u, c1 = 0u, g1 = 0u, c2 = 0u, g2 = 0u, c3 = 0u;
         uint64_t ts0, ts1, tw0, tw1;
-        pvr_stats_t st;
 
         vid_waitvbl();
         render_cloud_rtt(&frame_buf[0], &c0, &g0);
         render_scene_rtt(&frame_buf[0], &c1, &g1);
         render_post_rtt(&frame_buf[0], &c2, &g2);
         vid_waitvbl();
-        kick_screen_present(&frame_buf[0], &c3);
+        kick_screen_present(&frame_buf[0], 0, &c3);
 
         ts0 = timer_us_gettime64();
         sim_and_build_frame(340u + k, &frame_buf[1]);
@@ -1312,16 +1183,18 @@ static void calibrate_pipeline(void) {
     sub_avg = (sum_c0 + sum_c1 + sum_c2 + sum_c3) / CAL_FRAMES;
     wait_avg = sum_wait / CAL_FRAMES;
     gpu_avg = (sum_g0 + sum_g1 + sum_g2 + sum_g3) / CAL_FRAMES;
-    fps = (gpu_avg <= 16667u) ? 60u : (1000000u / gpu_avg);
 
-    p = put_str(p, "SH4 ");
-    p = put_ms(p, sim_avg);
-    p = put_str(p, "ms(OVR)  GPU ");
-    p = put_ms(p, gpu_avg);
-    p = put_str(p, "ms  ");
-    p = put_uint(p, fps);
-    p = put_str(p, " FPS");
-    *p = '\0';
+    kick_screen_present(&frame_buf[0], 0, NULL);
+    sh4der_pvrx_wait_idle();
+    if (pvr_get_stats(&st) == 0) {
+        g_nohud = (uint32_t)(st.rnd_last_time / 1000u);
+    }
+    kick_screen_present(&frame_buf[0], 1, NULL);
+    sh4der_pvrx_wait_idle();
+    if (pvr_get_stats(&st) == 0) {
+        g_hud = (uint32_t)(st.rnd_last_time / 1000u);
+    }
+    hacc_hud_set_gpu_discount(&perf_hud, (g_hud > g_nohud) ? (g_hud - g_nohud) : 0u);
 
     printf("CAL SH4_SIM_OVR=%luus SH4_SUBMIT=%luus(p0=%lu,p1=%lu,p2=%lu,p3=%lu) WAIT_POST=%luus\n",
            (unsigned long)sim_avg,
@@ -1342,14 +1215,21 @@ static void calibrate_pipeline(void) {
 #ifdef HACC_NETSHOT_PREFIX
 static void snap_story_frame(uint32_t frame_idx, const char *name) {
     uint32_t i;
+    uint32_t c0 = 0u, g0 = 0u, c1 = 0u, g1 = 0u, c2 = 0u, g2 = 0u, c3 = 0u, g3 = 0u;
+    pvr_stats_t st;
 
     sim_and_build_frame(frame_idx, &frame_buf[0]);
-    render_cloud_rtt(&frame_buf[0], NULL, NULL);
-    render_scene_rtt(&frame_buf[0], NULL, NULL);
-    render_post_rtt(&frame_buf[0], NULL, NULL);
     for (i = 0u; i < FULL_WAIT_FRAMES; i++) {
-        kick_screen_present(&frame_buf[0], NULL);
+        render_cloud_rtt(&frame_buf[0], &c0, &g0);
+        render_scene_rtt(&frame_buf[0], &c1, &g1);
+        render_post_rtt(&frame_buf[0], &c2, &g2);
+        kick_screen_present(&frame_buf[0], 1, &c3);
         sh4der_pvrx_wait_idle();
+        if (pvr_get_stats(&st) == 0) {
+            g3 = (uint32_t)(st.rnd_last_time / 1000u);
+        }
+        hacc_hud_sample(&perf_hud, timer_us_gettime64(),
+                        c0 + c1 + c2 + c3, g0 + g1 + g2 + g3, 600u);
         vid_waitvbl();
     }
     vid_waitvbl();
@@ -1374,7 +1254,7 @@ static void run_20s_parallel_fight(void) {
     uint64_t t_start;
     uint64_t t_end;
     uint32_t wall_us;
-    uint32_t fps_x10;
+    uint32_t fps_x10 = 600u;
     uint32_t frames_done = 0u;
 
     sim_and_build_frame(0u, &frame_buf[0]);
@@ -1382,20 +1262,34 @@ static void run_20s_parallel_fight(void) {
 
     for (f = 0u; f < TOTAL_FRAMES; f++) {
         const uint32_t next = 1u - cur;
+        uint32_t c0 = 0u, g0 = 0u, c1 = 0u, g1 = 0u, c2 = 0u, g2 = 0u, c3 = 0u, g3 = 0u;
+        pvr_stats_t st;
 
         if (start_pressed()) {
             break;
         }
-        render_cloud_rtt(&frame_buf[cur], NULL, NULL);
-        render_scene_rtt(&frame_buf[cur], NULL, NULL);
-        render_post_rtt(&frame_buf[cur], NULL, NULL);
-        kick_screen_present(&frame_buf[cur], NULL);
+        render_cloud_rtt(&frame_buf[cur], &c0, &g0);
+        render_scene_rtt(&frame_buf[cur], &c1, &g1);
+        render_post_rtt(&frame_buf[cur], &c2, &g2);
+        kick_screen_present(&frame_buf[cur], 1, &c3);
 
         /* Run SH-4 fight physics + 3D cel projection IN PARALLEL with Pass 3. */
         if (f + 1u < TOTAL_FRAMES) {
             sim_and_build_frame(f + 1u, &frame_buf[next]);
         }
         sh4der_pvrx_wait_idle();
+        if (pvr_get_stats(&st) == 0) {
+            g3 = (uint32_t)(st.rnd_last_time / 1000u);
+        }
+        if ((frames_done & 15u) == 15u) {
+            const uint64_t dt = timer_us_gettime64() - t_start;
+
+            if (dt > 0u) {
+                fps_x10 = (uint32_t)(((uint64_t)(frames_done + 1u) * 10000000ULL) / dt);
+            }
+        }
+        hacc_hud_sample(&perf_hud, timer_us_gettime64(),
+                        c0 + c1 + c2 + c3, g0 + g1 + g2 + g3, fps_x10);
         cur = next;
         frames_done++;
     }
@@ -1444,16 +1338,14 @@ int main(void) {
     rtt_cloud = pvr_mem_malloc(CLOUD_BYTES);
     rtt_scene = pvr_mem_malloc(RTT_BYTES);
     rtt_post  = pvr_mem_malloc(RTT_BYTES);
-    font_tex  = pvr_mem_malloc(FONT_BYTES);
 
     if (!tex_noise || !rtt_cloud || !rtt_scene || !rtt_post ||
-        !font_tex || cut.n < SH4DER_TILECUT_TABLES) {
+        !hacc_hud_init(&perf_hud) || cut.n < SH4DER_TILECUT_TABLES) {
         printf("hacc_anime_fight: setup FAILED\n");
         goto cleanup;
     }
 
     build_noise_texture();
-    build_font_atlas();
     compile_all_headers();
 
     calibrate_pipeline();
@@ -1477,9 +1369,7 @@ cleanup:
     }
     printf(" opb_sw=%lu\n", sh4der_pvrx_ta_opb_switches());
 
-    if (font_tex) {
-        pvr_mem_free(font_tex);
-    }
+    hacc_hud_shutdown(&perf_hud);
     if (rtt_post) {
         pvr_mem_free(rtt_post);
     }

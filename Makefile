@@ -22,16 +22,18 @@ CFLAGS  = -O2 -Wall -Wextra -Iinclude \
 LIBS    = $(SH4DER_PVR_DIR)/build/libsh4der_core.a \
           $(SH4ZAM_DIR)/build/libsh4zam.a
 
-HACC_HDRS   = $(wildcard include/hacc/*.h include/hacc/*/*.h)
-DEMO_ELF    = $(OUT_DIR)/hacc_demo_60fps.elf
-FIGHT_ELF   = $(OUT_DIR)/hacc_anime_fight_60fps.elf
-PROBE01_ELF = $(OUT_DIR)/probe01_alu_proof.elf
-PROBE02_ELF = $(OUT_DIR)/probe02_shader_doors.elf
-PROBE03_ELF = $(OUT_DIR)/probe03_shader_vm.elf
-PROBE04_ELF = $(OUT_DIR)/probe04_alu_extended.elf
-HOST_TEST   = $(OUT_DIR)/test_hacc_asm
+HACC_HDRS    = $(wildcard include/hacc/*.h include/hacc/*/*.h)
+DEMO_ELF     = $(OUT_DIR)/hacc_demo_60fps.elf
+FIGHT_ELF    = $(OUT_DIR)/hacc_anime_fight_60fps.elf
+TATOOINE_HDR = $(OUT_DIR)/tatooine_baked.h
+TATOOINE_ELF = $(OUT_DIR)/hacc_tatooine_640.elf
+PROBE01_ELF  = $(OUT_DIR)/probe01_alu_proof.elf
+PROBE02_ELF  = $(OUT_DIR)/probe02_shader_doors.elf
+PROBE03_ELF  = $(OUT_DIR)/probe03_shader_vm.elf
+PROBE04_ELF  = $(OUT_DIR)/probe04_alu_extended.elf
+HOST_TEST    = $(OUT_DIR)/test_hacc_asm
 
-.PHONY: all demo fight probes deps check-deps test-host clean
+.PHONY: all demo fight tatooine probes deps check-deps test-host clean
 
 all: demo fight probes
 
@@ -49,6 +51,8 @@ demo: $(DEMO_ELF)
 
 fight: $(FIGHT_ELF)
 
+tatooine: $(TATOOINE_ELF)
+
 probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF)
 
 $(OUT_DIR):
@@ -59,6 +63,12 @@ $(DEMO_ELF): examples/shader_demo_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) check-d
 
 $(FIGHT_ELF): examples/anime_fight_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) examples/anime_fight_60fps/main.c $(LIBS) -o $@
+
+$(TATOOINE_HDR): tools/bake_tatooine.py | $(OUT_DIR)
+	python3 tools/bake_tatooine.py --asset-dir third_party/assets/3d/tatooine --out $@
+
+$(TATOOINE_ELF): examples/tatooine_bloom_640/main.c $(TATOOINE_HDR) $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) -I$(OUT_DIR) examples/tatooine_bloom_640/main.c $(LIBS) -o $@
 
 $(PROBE01_ELF): probes/01_alu_proof/main.c | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/01_alu_proof/main.c $(LIBS) -o $@

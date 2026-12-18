@@ -40,3 +40,17 @@ HACC pixel shaders spend only `0.03 – 0.05 ms` on the SH-4 (2 to 10 fullscreen
 | **Direct `YUV422` chroma encoding** | Pack `offset-128` `UYVY` bytes (`u_s + 128`, `v_s + 128`) | Direct `PVR_TXRFMT_YUV422` expects offset-binary chroma in `0..255` mapped to `-128..+127` |
 | **Mipmap `1x1` offset (twiddled RGB565)** | Include `3`-texel (`6`-byte) hardware pad before level `0` (`1x1`) | Matches Holly twiddled mipmap stride layout cleanly |
 | **SQ / `oargb` packets** | 32-byte aligned `ksma_sqsend_rec_t` with `cxt.gen.specular = true` | Avoids `pvr_prim` cache thrashing and delivers single-layer FMA |
+
+## 5. Preset: Twin Sun Late Evening Sand Planet Bloom (`640 x 480` @ `30 FPS`)
+
+Recommended cinema preset verified on `Holly 2.42` (`examples/tatooine_bloom_640/main.c` + `include/hacc/effects/bloom_wide.h`, `29.9 FPS`, `23.74 ms` GPU, `6.75 ms` serial CPU, `10.52 ms` overlapped SH-4):
+
+| Stage | Recommended Setting |
+| --- | --- |
+| **Multi-octave HACC Bloom** | `96 x 64` extract (`thr = 0xffa49492u`), 3 symmetric 5-tap Gaussian octaves (`48x32 -> 24x16 -> 12x8`, `w_center = 0x44444242u`, `w_corner = 0x2f2f2d2du`, `du = 0.75/tw`), merge (`0x7264605au / 0x947c7670u / 0xb8948a82u`), composite at `z = 40.0f` |
+| **Hotspots & Sun Limbs** | 2x `sh4der_torch_boost_mesh_core` (`z = 45..46`), crisp discs (`r0 = 0.94, r1 = 1.03`, `z = 47.0f`), drifted horizon wisps (`z = 47.5f`) |
+| **2-Light Hero Fill** | Backlit key `(0.34, 0.48, 0.81)` + opposite top-down fill `(-0.26, 0.84, -0.47)` via `shz_vec3_dot2`, overlapped with `Pass 5` using `shz_dcache_alloc_line` + `shz_sq_memcpy32_1` |
+| **Dual Volumetric Haze** | Horizon bank (`4` slices, `z = 12.2`, `opacity = 0.38`) + near-camera ground bank (`3` slices, `z = 2.2`, `top_y = 0.62`, `opacity = 0.40`) sharing `8 KB` `ARGB4444` noise |
+| **35mm Film Grain** | `sh4der_lens_grain_make` (`64 x 64`, `8 KB`), `SH4DER_LENS_MOVE_JUMP`, drawn once with `amp = 0.08`, `neutral = 0` at `z = 100.0f` (under HUD `z = 200.0f`) |
+
+Full parameter tables, hardware breakdown, and pitfalls: [Twin Sun Late Evening Sand Planet Bloom](twin-sun-bloom-guide.md).

@@ -12,6 +12,7 @@ Central hub for **HACC (Holly ACC2)** setup, real-hardware screenshots, language
 | [Screenshots](screenshots.md) | Retail Dreamcast (`Holly 2.42`) frame captures for all modes and anime fight acts |
 | [Documentation](documentation.md) | 4-layer architecture (`core/`, `math/`, `effects/`, `graph/`), inline `hacc_asm(...)`, `.hacc` shaders, KOSMOS Designer nodes |
 | [Recommended Settings](recommended-settings.md) | Proven RTT resolutions, silicon errata guardrails (`PVR-021`, `PVR-227`), parallel SH-4 overlap, `kosmaths` pairing |
+| [Twin Sun Bloom Guide](twin-sun-bloom-guide.md) | Recommended settings, captures, and parallel `Holly 2.42` guide for native `640 x 480` Twin Sun Late Evening Sand Planet Bloom |
 | [Benchmarks](benchmarks.md) | Measured `Holly 2.42` CPU/GPU timings (`15.29 ms` fight pipeline, `60 FPS` showcase, `E1..E8` ALU checks) |
 | [License and Credit](license-and-credit.md) | Whole-repository-only rules, prohibited agent/human single-file copying, attribution lines, dependency terms |
 

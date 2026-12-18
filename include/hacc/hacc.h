@@ -31,8 +31,11 @@
 #include "effects/cel_ink.h"
 #include "effects/vol_cloud.h"
 #include "effects/bloom.h"
+#include "effects/bloom_wide.h"
 #include "effects/neon_edge.h"
 #include "effects/thermal.h"
+
+#include "ui/perf_hud.h"
 
 #include "graph/node_meta.h"
 

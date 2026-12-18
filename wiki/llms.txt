@@ -13,6 +13,7 @@
 - [Screenshots](screenshots.md): Real-console `Holly 2.42` captures for shader showcase and anime fight
 - [Documentation](documentation.md): Layered headers (`include/hacc/`), inline `hacc_asm(...)`, `.hacc` shaders, KOSMOS Designer nodes (`tools/hacc_nodes.json`)
 - [Recommended Settings](recommended-settings.md): Proven RTT targets, `PVR-021`/`PVR-227` guardrails, bump/YUV/clamp/FB rules, parallel SH-4 + PVR2 overlap
+- [Twin Sun Bloom Guide](twin-sun-bloom-guide.md): Complete `640 x 480` Twin Sun Late Evening Sand Planet Bloom settings, captures, pitfalls, and `rajafauzan` credit
 - [Benchmarks](benchmarks.md): Measured `Holly 2.42` GPU/CPU numbers, 60 FPS lock logs, and `E1..E8` ALU checks
 - [License and Credit](license-and-credit.md): Whole-repository rule, no single-file use, required client credits, dependency notices
 

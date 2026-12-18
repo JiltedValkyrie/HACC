@@ -24,6 +24,7 @@
 #include "hacc/effects/neon_edge.h"
 #include "hacc/effects/cel_ink.h"
 #include "hacc/effects/thermal.h"
+#include "hacc/ui/perf_hud.h"
 #include <sh4zam/shz_sh4zam.h>
 #include <arch/timer.h>
 #include <stdint.h>
@@ -46,15 +47,6 @@
 #define V_DISP_0            (2.0f / (float)RTT_TEX_H)
 #define U_DISP_1            ((float)(RTT_W - 2u) / (float)RTT_TEX_W)
 #define V_DISP_1            ((float)(RTT_H - 2u) / (float)RTT_TEX_H)
-
-#define FONT_TEX_SIDE       256u
-#define FONT_BYTES          (FONT_TEX_SIDE * FONT_TEX_SIDE * 2u)
-#define GLYPH_W             12u
-#define GLYPH_BOLD_W        13u
-#define GLYPH_H             24u
-#define GLYPH_CELL_W        16u
-#define FONT_FIRST_CH       32u
-#define FONT_LAST_CH        127u
 
 #define CFG2_565_NODITHER   0x00000001u
 #define CLAMP_THERM_LO      0x00ff20d0u
@@ -122,22 +114,17 @@ typedef struct {
     uint32_t gpu_p3_us;
 } mode_timing_t;
 
-static uint16_t font_ram[FONT_TEX_SIDE * FONT_TEX_SIDE] __attribute__((aligned(32)));
-static uint16_t glyph_tmp[GLYPH_W * GLYPH_H];
-
 static pvr_ptr_t rtt_scene;
 static pvr_ptr_t rtt_post;
-static pvr_ptr_t font_tex;
 static sh4der_tilecut_t cut;
 static mode_timing_t timings[MODE_COUNT];
-static char timing_lines[MODE_COUNT][48];
+static hacc_hud_t perf_hud;
 
 static pvr_poly_hdr_t hdr_sky;
 static pvr_poly_hdr_t hdr_world;
 static pvr_poly_hdr_t hdr_tex_op;
 static pvr_poly_hdr_t hdr_post_op;
 static pvr_poly_hdr_t hdr_hud_op;
-static pvr_poly_hdr_t hdr_hud_font;
 
 static hacc_fx_neon_edge_t shdr_neon;
 static hacc_fx_cel_ink_t   shdr_comic;
@@ -145,44 +132,9 @@ static hacc_fx_thermal_t   shdr_therm;
 
 #define send_rect hacc_sq_rect
 
-static void build_font_atlas(void) {
-    uint32_t i;
-    uint32_t c;
-    uint32_t x;
-    uint32_t y;
-
-    for (i = 0u; i < FONT_TEX_SIDE * FONT_TEX_SIDE; i++) {
-        font_ram[i] = 0x0000u;
-    }
-    for (c = FONT_FIRST_CH; c < FONT_LAST_CH; c++) {
-        const uint32_t idx = c - FONT_FIRST_CH;
-        const uint32_t col = idx & 15u;
-        const uint32_t row = idx >> 4;
-        const uint32_t bx = col * GLYPH_CELL_W;
-        const uint32_t by = row * GLYPH_H;
-
-        for (i = 0u; i < GLYPH_W * GLYPH_H; i++) {
-            glyph_tmp[i] = 0x0000u;
-        }
-        bfont_draw(glyph_tmp, GLYPH_W, false, c);
-        for (y = 0u; y < GLYPH_H; y++) {
-            const uint32_t dst_row = (by + y) * FONT_TEX_SIDE + bx;
-
-            for (x = 0u; x < GLYPH_W; x++) {
-                if (glyph_tmp[y * GLYPH_W + x] != 0u) {
-                    font_ram[dst_row + x] = 0xffffu;
-                    font_ram[dst_row + x + 1u] = 0xffffu;
-                }
-            }
-        }
-    }
-    pvr_txr_load(font_ram, font_tex, FONT_BYTES);
-}
-
 static void compile_shaders(void) {
     pvr_poly_cxt_t cxt;
     const int fmt = PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED;
-    const int font_fmt = PVR_TXRFMT_ARGB4444 | PVR_TXRFMT_NONTWIDDLED;
 
     pvr_poly_cxt_col(&cxt, PVR_LIST_OP_POLY);
     cxt.gen.culling = PVR_CULLING_NONE;
@@ -218,46 +170,6 @@ static void compile_shaders(void) {
     hacc_fx_neon_edge_init(&shdr_neon, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
     hacc_fx_cel_ink_init(&shdr_comic, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
     hacc_fx_thermal_init(&shdr_therm, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
-
-    pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, font_fmt,
-                     (int)FONT_TEX_SIDE, (int)FONT_TEX_SIDE,
-                     font_tex, PVR_FILTER_NONE);
-    cxt.gen.culling = PVR_CULLING_NONE;
-    cxt.gen.alpha = PVR_ALPHA_ENABLE;
-    cxt.txr.alpha = PVR_TXRALPHA_ENABLE;
-    cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
-    cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
-    cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-    cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
-    cxt.blend.src = PVR_BLEND_SRCALPHA;
-    cxt.blend.dst = PVR_BLEND_INVSRCALPHA;
-    pvr_poly_compile(&hdr_hud_font, &cxt);
-}
-
-static void draw_text(float x, float y, float cw, float ch, float z,
-                      uint32_t argb, const char *s) {
-    const float inv = 1.0f / (float)FONT_TEX_SIDE;
-    uint32_t sq = sh4der_sqsend_begin();
-
-    sq = sh4der_sqsend_hdr(sq, &hdr_hud_font);
-    while (*s) {
-        const uint32_t ch_code = (uint32_t)(uint8_t)(*s++);
-
-        if (ch_code > FONT_FIRST_CH && ch_code < FONT_LAST_CH) {
-            const uint32_t idx = ch_code - FONT_FIRST_CH;
-            const float u0 = (float)((idx & 15u) * GLYPH_CELL_W) * inv;
-            const float u1 = (float)((idx & 15u) * GLYPH_CELL_W + GLYPH_BOLD_W) * inv;
-            const float v0 = (float)((idx >> 4) * GLYPH_H) * inv;
-            const float v1 = (float)((idx >> 4) * GLYPH_H + GLYPH_H) * inv;
-
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     x,      y,      z, u0, v0, argb);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     x + cw, y,      z, u1, v0, argb);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     x,      y + ch, z, u0, v1, argb);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL, x + cw, y + ch, z, u1, v1, argb);
-        }
-        x += cw;
-    }
-    sh4der_sqsend_end(sq);
 }
 
 static uint32_t clamp_u8(float v) {
@@ -492,12 +404,15 @@ static void render_post_rtt(enum demo_mode mode, uint32_t *cpu_us_out, uint32_t 
     hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
 }
 
-static void render_screen_present(enum demo_mode mode, uint32_t *cpu_us_out, uint32_t *gpu_us_out) {
+static void render_screen_present(enum demo_mode mode,
+                                  int show_hud,
+                                  uint32_t *cpu_us_out,
+                                  uint32_t *gpu_us_out) {
     static const char *const titles[MODE_COUNT] = {
-        "1/4  RAW 3D SCENE (NO SHADER)",
-        "2/4  PVR2 NEON EDGE SHADER",
-        "3/4  PVR2 COMIC INK SHADER",
-        "4/4  PVR2 THERMAL + BLOOM SHADER"
+        "1/4 RAW 3D SCENE",
+        "2/4 PVR2 NEON GLOW",
+        "3/4 PVR2 COMIC CEL",
+        "4/4 PVR2 THERMAL+BLOOM"
     };
     const pvr_poly_hdr_t *src_hdr = (mode == MODE_RAW) ? &hdr_tex_op : &hdr_post_op;
     uint64_t t0;
@@ -509,63 +424,28 @@ static void render_screen_present(enum demo_mode mode, uint32_t *cpu_us_out, uin
     pvr_list_begin(PVR_LIST_OP_POLY);
     send_rect(src_hdr, 0.0f, 0.0f, SCR_W, SCR_H, 1.0f,
               U_DISP_0, V_DISP_0, U_DISP_1, V_DISP_1, COL_WHITE, COL_WHITE);
-    send_rect(&hdr_hud_op, 0.0f, 0.0f, SCR_W, 66.0f, 10.0f,
+    send_rect(&hdr_hud_op, 10.0f, 444.0f, 340.0f, 446.0f, 11.0f,
+              0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
+    send_rect(&hdr_hud_op, 10.0f, 446.0f, 340.0f, 472.0f, 10.0f,
               0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
-    send_rect(&hdr_hud_op, 0.0f, 66.0f, SCR_W, 69.0f, 11.0f,
+    send_rect(&hdr_hud_op, 404.0f, 444.0f, 630.0f, 446.0f, 11.0f,
               0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
-    send_rect(&hdr_hud_op, 344.0f, 444.0f, 632.0f, 446.0f, 11.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
-    send_rect(&hdr_hud_op, 344.0f, 446.0f, 632.0f, 476.0f, 10.0f,
+    send_rect(&hdr_hud_op, 404.0f, 446.0f, 630.0f, 472.0f, 10.0f,
               0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
     pvr_list_finish();
 
+    t1 = timer_us_gettime64();
     pvr_list_begin(PVR_LIST_TR_POLY);
-    draw_text( 16.0f,   7.0f, 13.0f, 24.0f, 20.0f, COL_HUD_TITLE, titles[mode]);
-    draw_text( 16.0f,  37.0f, 13.0f, 24.0f, 20.0f, COL_HUD_TEXT,  timing_lines[mode]);
-    draw_text(354.0f, 448.0f, 13.0f, 24.0f, 20.0f, COL_HUD_HINT,  "A: NEXT  START: EXIT");
+    hacc_hud_draw_text(&perf_hud, 18.0f, 449.0f, 20.0f, COL_HUD_TITLE, titles[mode]);
+    hacc_hud_draw_text(&perf_hud, 412.0f, 449.0f, 20.0f, COL_HUD_HINT, "A: NEXT  START: EXIT");
+    if (show_hud) {
+        hacc_hud_draw(&perf_hud, 25.0f);
+    }
     pvr_list_finish();
 
     sh4der_pvrx_scene_finish();
-    t1 = timer_us_gettime64();
     sh4der_pvrx_wait_idle();
     record_pass_stats(t0, t1, cpu_us_out, gpu_us_out);
-}
-
-static char *put_str(char *p, const char *s) {
-    while (*s) {
-        *p++ = *s++;
-    }
-    return p;
-}
-
-static char *put_uint(char *p, uint32_t v) {
-    char buf[12];
-    uint32_t n = 0u;
-
-    if (v == 0u) {
-        *p++ = '0';
-        return p;
-    }
-    while (v > 0u) {
-        buf[n++] = (char)('0' + (v % 10u));
-        v /= 10u;
-    }
-    while (n > 0u) {
-        *p++ = buf[--n];
-    }
-    return p;
-}
-
-static char *put_ms(char *p, uint32_t us) {
-    const uint32_t cs = (us + 5u) / 10u;
-    const uint32_t whole = cs / 100u;
-    const uint32_t frac = cs % 100u;
-
-    p = put_uint(p, whole);
-    *p++ = '.';
-    *p++ = (char)('0' + (frac / 10u));
-    *p++ = (char)('0' + (frac % 10u));
-    return p;
 }
 
 static void calibrate_modes(void) {
@@ -574,6 +454,8 @@ static void calibrate_modes(void) {
     };
     uint32_t m;
     uint32_t k;
+    uint32_t g_nohud = 0u;
+    uint32_t g_hud = 0u;
 
     for (m = 0u; m < MODE_COUNT; m++) {
         uint32_t sum_c1 = 0u;
@@ -582,8 +464,6 @@ static void calibrate_modes(void) {
         uint32_t sum_g2 = 0u;
         uint32_t sum_c3 = 0u;
         uint32_t sum_g3 = 0u;
-        uint32_t fps;
-        char *p = timing_lines[m];
 
         for (k = 0u; k < CAL_FRAMES; k++) {
             uint32_t c1 = 0u;
@@ -599,7 +479,7 @@ static void calibrate_modes(void) {
                 render_post_rtt((enum demo_mode)m, &c2, &g2);
             }
             vid_waitvbl();
-            render_screen_present((enum demo_mode)m, &c3, &g3);
+            render_screen_present((enum demo_mode)m, 0, &c3, &g3);
             sum_c1 += c1;
             sum_g1 += g1;
             sum_c2 += c2;
@@ -616,16 +496,6 @@ static void calibrate_modes(void) {
         timings[m].cpu_us = timings[m].cpu_p1_us + timings[m].cpu_p2_us + timings[m].cpu_p3_us;
         timings[m].gpu_us = timings[m].gpu_p1_us + timings[m].gpu_p2_us + timings[m].gpu_p3_us;
 
-        fps = (timings[m].gpu_us <= FRAME_BUDGET_US) ? 60u : (1000000u / timings[m].gpu_us);
-        p = put_str(p, "CPU ");
-        p = put_ms(p, timings[m].cpu_us);
-        p = put_str(p, "ms  GPU ");
-        p = put_ms(p, timings[m].gpu_us);
-        p = put_str(p, "ms  ");
-        p = put_uint(p, fps);
-        p = put_str(p, " FPS");
-        *p = '\0';
-
         printf("TIMING %s: cpu_us=%lu(p1=%lu,p2=%lu,p3=%lu) gpu_us=%lu(p1=%lu,p2=%lu,p3=%lu)\n",
                mode_names[m],
                (unsigned long)timings[m].cpu_us,
@@ -637,6 +507,11 @@ static void calibrate_modes(void) {
                (unsigned long)timings[m].gpu_p2_us,
                (unsigned long)timings[m].gpu_p3_us);
     }
+
+    render_scene_rtt(SHOT_ANGLE, NULL, NULL);
+    render_screen_present(MODE_RAW, 0, NULL, &g_nohud);
+    render_screen_present(MODE_RAW, 1, NULL, &g_hud);
+    hacc_hud_set_gpu_discount(&perf_hud, (g_hud > g_nohud) ? (g_hud - g_nohud) : 0u);
 }
 
 static uint32_t read_ctrl_mask(void) {
@@ -663,13 +538,22 @@ static uint32_t read_ctrl_mask(void) {
 #ifdef HACC_NETSHOT_PREFIX
 static void snap_full_mode(enum demo_mode mode, const char *name) {
     uint32_t i;
+    uint32_t c1 = 0u;
+    uint32_t g1 = 0u;
+    uint32_t c2 = 0u;
+    uint32_t g2 = 0u;
+    uint32_t c3 = 0u;
+    uint32_t g3 = 0u;
+    const uint32_t fps10 = (timings[mode].gpu_us <= FRAME_BUDGET_US)
+                         ? 600u : (10000000u / timings[mode].gpu_us);
 
-    render_scene_rtt(SHOT_ANGLE, NULL, NULL);
-    if (mode != MODE_RAW) {
-        render_post_rtt(mode, NULL, NULL);
-    }
     for (i = 0u; i < FULL_WAIT_FRAMES; i++) {
-        render_screen_present(mode, NULL, NULL);
+        render_scene_rtt(SHOT_ANGLE, &c1, &g1);
+        if (mode != MODE_RAW) {
+            render_post_rtt(mode, &c2, &g2);
+        }
+        render_screen_present(mode, 1, &c3, &g3);
+        hacc_hud_sample(&perf_hud, timer_us_gettime64(), c1 + c2 + c3, g1 + g2 + g3, fps10);
         vid_waitvbl();
     }
     vid_waitvbl();
@@ -689,13 +573,20 @@ static void run_live_showcase(void) {
         const uint64_t t_start = timer_us_gettime64();
         uint64_t t_end;
         uint32_t wall_us;
-        uint32_t fps_x10;
+        uint32_t fps_x10 = (timings[m].gpu_us <= FRAME_BUDGET_US)
+                         ? 600u : (10000000u / timings[m].gpu_us);
         uint32_t frames = 0u;
         int quit_all = 0;
 
         while (frames < FRAMES_PER_MODE) {
             const uint32_t ctrl = read_ctrl_mask();
             const uint32_t next_now = (ctrl >> 1) & 1u;
+            uint32_t c1 = 0u;
+            uint32_t g1 = 0u;
+            uint32_t c2 = 0u;
+            uint32_t g2 = 0u;
+            uint32_t c3 = 0u;
+            uint32_t g3 = 0u;
 
             if ((ctrl & 1u) != 0u) {
                 quit_all = 1;
@@ -707,11 +598,20 @@ static void run_live_showcase(void) {
             }
             prev_next = next_now;
 
-            render_scene_rtt(angle, NULL, NULL);
+            render_scene_rtt(angle, &c1, &g1);
             if (m != MODE_RAW) {
-                render_post_rtt((enum demo_mode)m, NULL, NULL);
+                render_post_rtt((enum demo_mode)m, &c2, &g2);
             }
-            render_screen_present((enum demo_mode)m, NULL, NULL);
+            render_screen_present((enum demo_mode)m, 1, &c3, &g3);
+            if ((frames & 15u) == 15u) {
+                const uint64_t dt = timer_us_gettime64() - t_start;
+
+                if (dt > 0u) {
+                    fps_x10 = (uint32_t)(((uint64_t)(frames + 1u) * 10000000ULL) / dt);
+                }
+            }
+            hacc_hud_sample(&perf_hud, timer_us_gettime64(),
+                            c1 + c2 + c3, g1 + g2 + g3, fps_x10);
             angle += 0.032f;
             frames++;
         }
@@ -760,13 +660,11 @@ int main(void) {
 
     rtt_scene = pvr_mem_malloc(RTT_BYTES);
     rtt_post = pvr_mem_malloc(RTT_BYTES);
-    font_tex = pvr_mem_malloc(FONT_BYTES);
-    if (!rtt_scene || !rtt_post || !font_tex || cut.n < SH4DER_TILECUT_TABLES) {
+    if (!rtt_scene || !rtt_post || !hacc_hud_init(&perf_hud) || cut.n < SH4DER_TILECUT_TABLES) {
         printf("pvr_shader_demo: setup FAILED\n");
         goto cleanup;
     }
 
-    build_font_atlas();
     compile_shaders();
 
     calibrate_modes();
@@ -791,9 +689,7 @@ cleanup:
     }
     printf(" opb_sw=%lu\n", sh4der_pvrx_ta_opb_switches());
 
-    if (font_tex) {
-        pvr_mem_free(font_tex);
-    }
+    hacc_hud_shutdown(&perf_hud);
     if (rtt_post) {
         pvr_mem_free(rtt_post);
     }
