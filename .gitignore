@@ -1,0 +1,9 @@
+*.elf
+*.o
+*.a
+*.bin
+*.cdi
+*.raw
+*.log
+*.err
+build/
