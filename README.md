@@ -1,23 +1,23 @@
 # HACC (Holly ACC2)
 
-Custom 2-register pixel shader language, reusable shader library, bytecode VM, and real-hardware proof suite for the **Sega Dreamcast PowerVR2 (CLX2 / Holly)** GPU.
+Custom 2-register pixel shader language, inline bare-metal `HACC-ASM`, UE5-style node-graph compiler target for **KOSMOS Designer**, reusable shader library, and real-hardware verification suite for the **Sega Dreamcast PowerVR2 (CLX2 / Holly)** GPU.
 
-HACC turns Holly's fixed-function pixel blender into a programmable 2-register ALU (`R0` + `ACC2`) running custom per-pixel math directly inside GPU tile memory at **locked 60 FPS** — including **parallel SH-4 + PVR2 execution** where the SH-4 simulates physics and 3D projection while Holly rasterizes the display frame.
+HACC turns Holly's pixel blender into a programmable 2-register ALU (`R0` + `ACC2`) with scalar alpha lanes (`R0.a`/`ACC2.a`), single-layer `oargb` FMA, `PAL8BPP` LUT banks, signed `YUV422` matrix decode, trig bump lighting, 128-entry fog ramps, and mip-bias blur — all executing directly inside GPU tile memory at **locked 60 FPS** with **parallel SH-4 + PVR2 execution**.
 
 ## 20-Second Locked 60 FPS Anime Fight (`SH-4` + `PVR2` Parallel Overlap)
 
 Measured on retail Dreamcast hardware (`Holly 2.42`, `ta_errs = 0 0 0 0 0 0`, [examples/anime_fight_60fps/main.c](examples/anime_fight_60fps/main.c)):
 - **Pass 0 (`96 x 64` Volumetric Cloud Shader RTT)**: Sun-marched 2-octave FBM noise + Beer-Lambert self-shadowing (`ACC2`) in `1.56 ms` GPU (`0.05 ms` CPU).
 - **Pass 1 (`192 x 144` 3D Cel-Shaded Arena)**: Articulated 3D fighters, 3-band anime cel lighting, depth-tested mid-air volumetric clouds, aura flames, sparks, shockwaves (`1.66 ms` GPU).
-- **Pass 2 (`192 x 144` Cel-Ink + Aura Bloom RTT)**: 2-tap diagonal edge-extract black anime ink outlines (`ACC2`) + bright-pass bloom + 2-frame impact negative flash (`6.06 ms` GPU).
-- **Pass 3 (`640 x 480` Present) // SH-4 Parallel Overlap**: Single opaque quad upscale + bold BIOS-font HUD (`6.01 ms` GPU) — while Holly rasterizes Pass 3, SH-4 simulates the next frame's kinematics & 3D projection (`1.56 ms` SH-4 compute **100% hidden inside PVR2 Pass 3**).
+- **Pass 2 (`192 x 144` Cel-Ink + Aura Bloom RTT)**: 2-tap diagonal edge-extract black anime ink outlines (`ACC2`) + bright-pass bloom + 2-frame impact negative flash (`5.90 ms` GPU).
+- **Pass 3 (`640 x 480` Present) // SH-4 Parallel Overlap**: Single opaque quad upscale + bold BIOS-font HUD (`6.17 ms` GPU) — while Holly rasterizes Pass 3, SH-4 simulates the next frame's kinematics & 3D projection (`1.57 ms` SH-4 compute **100% hidden inside PVR2 Pass 3**).
 
 | Metric | Measured (`Holly 2.42` Console) |
 | --- | --- |
-| Total PVR2 GPU (`Cloud + Scene + Cel-Ink + Present`) | `15.29 ms` (`1559 + 1663 + 6056 + 6014 us`) |
-| SH-4 Parallel Sim (`100%` overlapped in Pass 3) | `1.56 ms` (`4.48 ms` GPU wait left after sim) |
-| SH-4 TA Submit Total | `0.50 ms` |
-| Live 20s Run (`1200` frames) | `59.9 FPS` (`20,012 ms`, NTSC `59.94 Hz` lock) |
+| Total PVR2 GPU (`Cloud + Scene + Cel-Ink + Present`) | `15.29 ms` (`1557 + 1664 + 5901 + 6169 us`) |
+| SH-4 Parallel Sim (`100%` overlapped in Pass 3) | `1.57 ms` (`4.63 ms` GPU margin left after sim) |
+| SH-4 TA Submit Total | `0.49 ms` |
+| Live 20s Run (`1200` frames) | `59.9 FPS` (`20,013 ms`, NTSC `59.94 Hz` lock) |
 
 | Act 1: Power Up & Clash | Act 2: Volumetric Cloud Dogfight |
 | :---: | :---: |
@@ -44,36 +44,62 @@ Measured on retail Dreamcast hardware (`Holly 2.42`, `ta_errs = 0 0 0 0 0 0`, [e
 | :---: | :---: |
 | ![PVR2 Comic Ink 60 FPS](docs/media/comic-60.png) | ![PVR2 Thermal Bloom 60 FPS](docs/media/thermal-60.png) |
 
-## Reusable Shader Library (`include/hacc_shaders.h`)
+## Extended Holly ALU Verification (`probes/04_alu_extended/main.c`)
 
-- **`hacc_vol_cloud_t`**: 2-octave FBM wind-scrolling noise + sky cutoff + sun-marched optical depth (`ACC2`) + self-shadowing (`max(R0 - ACC2, 0)`) + warm sun tint & sky ambient.
-- **`hacc_cel_ink_t`**: 2-tap diagonal bilinear edge extract (`ACC2`) -> inverted black ink multiply onto scene + bright-pass aura glow (`ACC2`) + optional single-pass impact negative flash.
-- **`hacc_bloom_t`**: Standalone `ACC2` thresholded bright-pass bloom.
-- **`hacc_neon_edge_t`**: Standalone `ACC2` tinted edge-detection shader.
+Verified on retail `Holly 2.42` (`ta_errs = 0 0 0 0 0 0`, clean exit):
+
+| Probe | Hardware Mechanism | Verified Output (`Holly 2.42`) |
+| --- | --- | --- |
+| `E1 PAL_DIV` | `PAL8BPP` reciprocal bank + `mul` (2 layers) | `err=0` over `1024` px (`a=100, b=93 -> 68`) |
+| `E2 PAL_4BANK` | 4 simultaneous `256`-entry `ARGB8888` LUT banks (`sqrt`, `pow2`, `ACES`, `cel4`) | `err=0` over `1024` px (`samples=183,86,160,170`) |
+| `E3 OARGB_FMA` | Single-layer `clamp(tex * argb + oargb)` via 32B `SQ` | `err=0` over `1024` px (`px0_r=64`, `px31_r=191`) |
+| `E4 ALPHA_LANE` | `R0.a` scalar mask driving `DESTALPHA` + `INVDESTALPHA` lerp | `err=0` (`r@x0=136`, `r@x16=198`, `r@x31=255`) |
+| `E5 YUV_SIGNED` | `PVR_TXRFMT_YUV422` signed `U/V` (`-128..+127`) 3x3 matrix decode | Offset-128 `UYVY` exact (`808080`, `07dc00`) |
+| `E6 BUMP_LIGHT` | `K1 + K2*sin(S) + K3*cos(S)*cos(R - Q)` (`FILTER_NONE`) | `x=0,8,16,24,31 -> 48 164 48 0 27` |
+| `E7 FOG_RAMP` | 128-entry hardware piecewise fog LUT (`PVR_FOG_TABLE`) | `z=near..far R -> 233 79 14 0` |
+| `E8 MIP_BIAS` | Pre-blurred mip chain + `mipmap_bias` (`0.25` vs `3.75`) | `sharp=0000ff`, `blur=ff0000` |
+
+## Shader Language, Inline HACC-ASM & KOSMOS Designer Nodes
+
+HACC separates bare-metal GPU primitives, composable Material Functions, and node-graph metadata cleanly across four layers (`include/hacc/hacc.h`):
+
+- **Visual Graph & Material Functions (`tools/hacc_nodes.json`, `include/hacc/graph/node_meta.h`)**: 26-node UE5-style catalog for **KOSMOS Designer** covering `core` IO, `math` ALU nodes, `effects` Material Functions (`CelInk`, `VolumetricCloud`, `BrightPassBloom`, `NeonEdge`, `ThermalRemap`), and `CustomHaccAsm` inline assembly nodes with pin types, register allocations, layer counts, and RTT spill tracking.
+- **GLSL-Style `.hacc` + Inline `hacc_asm(...)` (`shaders/*.hacc`, `include/hacc/core/asm.h`)**: Surface-expression `.hacc` sources (`cel_ink.hacc`, `vol_cloud.hacc`) and CUDA PTX-style inline bare-metal `hacc_asm(...)` blocks (`custom_inline_asm.hacc`) lower directly to Holly TSP / `SQ` packets with zero runtime parser overhead.
 
 ## Repository Layout
 
-- [`include/hacc_vm.h`](include/hacc_vm.h): HACC 2-register (`R0`, `ACC2`) bytecode VM and exact Holly 2.42 reference evaluator.
-- [`include/hacc_shaders.h`](include/hacc_shaders.h): Reusable PVR2 shaders (Volumetric Clouds, Anime Cel-Ink, Bright-Pass Bloom, Neon Edge).
-- [`examples/anime_fight_60fps/main.c`](examples/anime_fight_60fps/main.c): 20-second locked 60 FPS parallel SH-4 + PVR2 DBZ-style aerial fight demo.
-- [`examples/shader_demo_60fps/main.c`](examples/shader_demo_60fps/main.c): 4-mode locked 60 FPS shader showcase (`A` / `R` skips shader, `START` exits).
-- [`probes/01_alu_proof/main.c`](probes/01_alu_proof/main.c), [`02_shader_doors`](probes/02_shader_doors/main.c), [`03_shader_vm`](probes/03_shader_vm/main.c): Retail Dreamcast silicon verification probes.
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Hardware register semantics, arithmetic laws, and silicon errata guardrails.
+- [`include/hacc/hacc.h`](include/hacc/hacc.h): Umbrella header (backwards-compatible shims remain at [`include/hacc_shaders.h`](include/hacc_shaders.h) and [`include/hacc_vm.h`](include/hacc_vm.h)).
+- [`include/hacc/core/`](include/hacc/core/types.h): [`types.h`](include/hacc/core/types.h), [`sq.h`](include/hacc/core/sq.h), [`asm.h`](include/hacc/core/asm.h), [`pass.h`](include/hacc/core/pass.h) — register file, 32-byte `SQ` emitters, HACC-ASM opcodes & interpreter, RTT tilecut pass guards.
+- [`include/hacc/math/`](include/hacc/math/blend_alu.h): [`blend_alu.h`](include/hacc/math/blend_alu.h), [`compare.h`](include/hacc/math/compare.h), [`sample.h`](include/hacc/math/sample.h), [`lut_pal.h`](include/hacc/math/lut_pal.h), [`yuv_signed.h`](include/hacc/math/yuv_signed.h), [`trig_bump.h`](include/hacc/math/trig_bump.h), [`fog_ramp.h`](include/hacc/math/fog_ramp.h), [`mip_blur.h`](include/hacc/math/mip_blur.h).
+- [`include/hacc/effects/`](include/hacc/effects/cel_ink.h): [`cel_ink.h`](include/hacc/effects/cel_ink.h), [`vol_cloud.h`](include/hacc/effects/vol_cloud.h), [`bloom.h`](include/hacc/effects/bloom.h), [`neon_edge.h`](include/hacc/effects/neon_edge.h), [`thermal.h`](include/hacc/effects/thermal.h).
+- [`include/hacc/graph/node_meta.h`](include/hacc/graph/node_meta.h) & [`tools/hacc_nodes.json`](tools/hacc_nodes.json): KOSMOS Designer node schemas and TSP budget metadata.
+- [`shaders/`](shaders/cel_ink.hacc): [`cel_ink.hacc`](shaders/cel_ink.hacc), [`vol_cloud.hacc`](shaders/vol_cloud.hacc), [`custom_inline_asm.hacc`](shaders/custom_inline_asm.hacc).
+- [`examples/anime_fight_60fps/main.c`](examples/anime_fight_60fps/main.c) & [`examples/shader_demo_60fps/main.c`](examples/shader_demo_60fps/main.c): Locked 60 FPS Dreamcast demos.
+- [`probes/`](probes/04_alu_extended/main.c): Retail hardware probes `01_alu_proof`, `02_shader_doors`, `03_shader_vm`, `04_alu_extended`.
+- [`tests/test_hacc_asm.c`](tests/test_hacc_asm.c): Portable host reference & HACC-ASM test suite.
+- [`docs/HACC_SPEC.md`](docs/HACC_SPEC.md) & [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Language specification, ISA semantics, arithmetic laws, and silicon errata guardrails.
 
-## Building
+## Building & Testing
 
-Requires a Dreamcast [KallistiOS](https://github.com/KallistiOS/KallistiOS) environment (`environ.sh` sourced) plus `SH4DER-PVR` and `SH4ZAM`:
+Run portable host unit tests (requires `gcc` or `clang`):
+
+```sh
+make test-host
+```
+
+Build all Dreamcast demos and hardware probes (requires [KallistiOS](https://github.com/KallistiOS/KallistiOS) `environ.sh` plus `SH4DER-PVR`, `SH4ZAM`, and `KOSMATHS`):
 
 ```sh
 make SH4DER_PVR_DIR=/path/to/sh4der-pvr
 ```
 
-Outputs in `build/`:
+Targeted builds (`make demo`, `make fight`, `make probes`) output ELFs into `build/`:
 - `hacc_demo_60fps.elf`
 - `hacc_anime_fight_60fps.elf`
 - `probe01_alu_proof.elf`
 - `probe02_shader_doors.elf`
 - `probe03_shader_vm.elf`
+- `probe04_alu_extended.elf`
 
 ## License
 

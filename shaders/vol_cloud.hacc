@@ -1,0 +1,13 @@
+/* HACC Material Function: Sun-Marched Volumetric Clouds */
+
+material_fn MF_VolumetricCloud(sampler2D NoiseTex, vec2 WindUV, vec2 SunDUV,
+                               vec3 SunCol, vec3 SkyCol) -> vec3 {
+    vec3 oct0 = Multiply(TextureSample(NoiseTex, uv + WindUV), vec3(0.60));
+    vec3 oct1 = Multiply(TextureSample(NoiseTex, uv * 2.0 + WindUV * vec2(-1.3, 0.9)), vec3(0.42));
+    vec3 dens = Scale2x(SubtractClamp0(Add(oct0, oct1), vec3(0.275)));
+
+    vec3 sun0 = Multiply(TextureSample(NoiseTex, uv + WindUV + SunDUV), vec3(0.44));
+    vec3 sun1 = Multiply(TextureSample(NoiseTex, uv * 2.0 + WindUV * vec2(-1.3, 0.9) + SunDUV * 1.5), vec3(0.24));
+    vec3 lit  = SubtractClamp0(dens, Add(sun0, sun1));
+    return Add(Multiply(lit, SunCol), SkyCol);
+}

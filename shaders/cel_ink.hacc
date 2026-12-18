@@ -1,0 +1,14 @@
+/* HACC Material Function: Anime Cel-Ink + Bright-Pass Aura Glow */
+
+material_fn MF_CelInk(sampler2D SceneTex, vec2 EdgeDelta, vec3 BloomThr) -> vec3 {
+    vec3 blur = Blur2Tap(SceneTex, EdgeDelta);
+    vec3 edge = Scale2x(Scale2x(SubtractClamp0(SceneTex, blur)));
+    vec3 ink  = OneMinus(edge);
+    vec3 base = Multiply(SceneTex, ink);
+    vec3 glow = SubtractClamp0(SceneTex, BloomThr);
+    return Add(base, glow);
+}
+
+shader CelInkPost(sampler2D SceneRTT) {
+    out.Color = MF_CelInk(SceneRTT, vec2(0.0055, 0.0055), vec3(0.85, 0.85, 0.85));
+}

@@ -12,7 +12,10 @@
 #ifdef HACC_NETSHOT_PREFIX
 #include "sh4der_netload.h"
 #endif
-#include "hacc_shaders.h"
+#include "hacc/core/sq.h"
+#include "hacc/core/pass.h"
+#include "hacc/effects/vol_cloud.h"
+#include "hacc/effects/cel_ink.h"
 #include <sh4zam/shz_sh4zam.h>
 #include <arch/timer.h>
 #include <stdint.h>
@@ -162,8 +165,8 @@ static pvr_ptr_t rtt_post;
 static pvr_ptr_t font_tex;
 
 static sh4der_tilecut_t cut;
-static hacc_vol_cloud_t shdr_cloud;
-static hacc_cel_ink_t   shdr_cel;
+static hacc_fx_vol_cloud_t shdr_cloud;
+static hacc_fx_cel_ink_t   shdr_cel;
 
 static pvr_poly_hdr_t hdr_sky_op;
 static pvr_poly_hdr_t hdr_geom_op;
@@ -283,8 +286,8 @@ static void compile_all_headers(void) {
     const int fmt565 = PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED;
     const int font_fmt = PVR_TXRFMT_ARGB4444 | PVR_TXRFMT_NONTWIDDLED;
 
-    hacc_vol_cloud_init(&shdr_cloud, tex_noise, (int)NOISE_SIDE, (int)NOISE_SIDE);
-    hacc_cel_ink_init(&shdr_cel, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
+    hacc_fx_vol_cloud_init(&shdr_cloud, tex_noise, (int)NOISE_SIDE, (int)NOISE_SIDE);
+    hacc_fx_cel_ink_init(&shdr_cel, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
 
     pvr_poly_cxt_col(&cxt, PVR_LIST_OP_POLY);
     cxt.gen.culling = PVR_CULLING_NONE;
@@ -1116,54 +1119,28 @@ static void submit_cloud_list(const cloud_quad2d_t *arr, uint32_t cnt, uint8_t t
     }
 }
 
-static void record_stats(uint64_t t0, uint64_t t1, uint32_t *cpu_us, uint32_t *gpu_us) {
-    pvr_stats_t st;
-
-    if (cpu_us) {
-        *cpu_us = (uint32_t)(t1 - t0);
-    }
-    if (gpu_us && pvr_get_stats(&st) == 0) {
-        *gpu_us = (uint32_t)(st.rnd_last_time / 1000u);
-    }
-}
-
 static void render_cloud_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *gpu_us) {
-    const uint32_t saved_cfg2 = PVR_GET(PVR_FB_CFG_2);
-    uint64_t t0;
-    uint64_t t1;
+    hacc_rtt_pass_t pass;
 
-    sh4der_tilecut_begin(&cut, CLOUD_TW, CLOUD_TH);
-    PVR_SET(PVR_FB_CFG_2, CFG2_565_NODITHER);
-    t0 = timer_us_gettime64();
-    pvr_scene_begin_rtt(rtt_cloud, CLOUD_W, CLOUD_PAD_H, CLOUD_TEX_SIDE);
-    sh4der_pvrx_scene_begun();
-    hacc_vol_cloud_emit(&shdr_cloud, (float)CLOUD_W, (float)CLOUD_H,
-                        fb->wind_u, fb->wind_v, fb->sun_du, fb->sun_dv,
-                        COL_CLD_SKY_ADD, COL_CLD_SUN);
-    sh4der_pvrx_scene_finish();
-    t1 = timer_us_gettime64();
-    sh4der_pvrx_wait_idle();
-    PVR_SET(PVR_FB_CFG_2, saved_cfg2);
-    sh4der_tilecut_end(&cut);
-    record_stats(t0, t1, cpu_us, gpu_us);
+    hacc_rtt_begin(&cut, &pass, rtt_cloud, CLOUD_W, CLOUD_H,
+                   CLOUD_TEX_SIDE, CLOUD_TW, CLOUD_TH);
+    hacc_fx_vol_cloud_emit(&shdr_cloud, (float)CLOUD_W, (float)CLOUD_H,
+                           fb->wind_u, fb->wind_v, fb->sun_du, fb->sun_dv,
+                           COL_CLD_SKY_ADD, COL_CLD_SUN);
+    hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
 }
 
 static void render_scene_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *gpu_us) {
-    const uint32_t saved_cfg2 = PVR_GET(PVR_FB_CFG_2);
-    uint64_t t0;
-    uint64_t t1;
+    hacc_rtt_pass_t pass;
 
-    sh4der_tilecut_begin(&cut, RTT_TW, RTT_TH);
-    PVR_SET(PVR_FB_CFG_2, CFG2_565_NODITHER);
-    t0 = timer_us_gettime64();
-    pvr_scene_begin_rtt(rtt_scene, RTT_W, RTT_PAD_H, RTT_TEX_W);
-    sh4der_pvrx_scene_begun();
+    hacc_rtt_begin(&cut, &pass, rtt_scene, RTT_W, RTT_H,
+                   RTT_TEX_W, RTT_TW, RTT_TH);
 
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_shdr_send_rect(&hdr_sky_op, 0.0f, 0.0f, (float)RTT_W, (float)RTT_H * 0.56f, 0.01f,
-                        0.0f, 0.0f, 1.0f, 1.0f, fb->sky_top, COL_SKY_MID);
-    hacc_shdr_send_rect(&hdr_sky_op, 0.0f, (float)RTT_H * 0.56f, (float)RTT_W, (float)RTT_H, 0.01f,
-                        0.0f, 0.0f, 1.0f, 1.0f, COL_SKY_MID, fb->sky_bot);
+    hacc_sq_rect(&hdr_sky_op, 0.0f, 0.0f, (float)RTT_W, (float)RTT_H * 0.56f, 0.01f,
+                 0.0f, 0.0f, 1.0f, 1.0f, fb->sky_top, COL_SKY_MID);
+    hacc_sq_rect(&hdr_sky_op, 0.0f, (float)RTT_H * 0.56f, (float)RTT_W, (float)RTT_H, 0.01f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_SKY_MID, fb->sky_bot);
     submit_tri_list(&hdr_geom_op, fb->op_tris, fb->op_count);
     pvr_list_finish();
 
@@ -1173,35 +1150,20 @@ static void render_scene_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *
     submit_tri_list(&hdr_geom_tr, fb->tr_tris, fb->tr_count);
     pvr_list_finish();
 
-    sh4der_pvrx_scene_finish();
-    t1 = timer_us_gettime64();
-    sh4der_pvrx_wait_idle();
-    PVR_SET(PVR_FB_CFG_2, saved_cfg2);
-    sh4der_tilecut_end(&cut);
-    record_stats(t0, t1, cpu_us, gpu_us);
+    hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
 }
 
 static void render_post_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *gpu_us) {
-    const uint32_t saved_cfg2 = PVR_GET(PVR_FB_CFG_2);
+    hacc_rtt_pass_t pass;
     const float du = 1.4f / (float)RTT_TEX_W;
     const float dv = 1.4f / (float)RTT_TEX_H;
-    uint64_t t0;
-    uint64_t t1;
 
-    sh4der_tilecut_begin(&cut, RTT_TW, RTT_TH);
-    PVR_SET(PVR_FB_CFG_2, CFG2_565_NODITHER);
-    t0 = timer_us_gettime64();
-    pvr_scene_begin_rtt(rtt_post, RTT_W, RTT_PAD_H, RTT_TEX_W);
-    sh4der_pvrx_scene_begun();
-    hacc_cel_ink_emit(&shdr_cel, (float)RTT_W, (float)RTT_H,
-                      U_SCENE_MAX, V_SCENE_MAX, du, dv,
-                      fb->bloom_thr, fb->impact_invert);
-    sh4der_pvrx_scene_finish();
-    t1 = timer_us_gettime64();
-    sh4der_pvrx_wait_idle();
-    PVR_SET(PVR_FB_CFG_2, saved_cfg2);
-    sh4der_tilecut_end(&cut);
-    record_stats(t0, t1, cpu_us, gpu_us);
+    hacc_rtt_begin(&cut, &pass, rtt_post, RTT_W, RTT_H,
+                   RTT_TEX_W, RTT_TW, RTT_TH);
+    hacc_fx_cel_ink_emit(&shdr_cel, (float)RTT_W, (float)RTT_H,
+                         U_SCENE_MAX, V_SCENE_MAX, du, dv,
+                         fb->bloom_thr, fb->impact_invert);
+    hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
 }
 
 static void kick_screen_present(const frame_buf_t *fb, uint32_t *cpu_us) {
@@ -1220,16 +1182,16 @@ static void kick_screen_present(const frame_buf_t *fb, uint32_t *cpu_us) {
     sh4der_pvrx_scene_begin();
 
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_shdr_send_rect(&hdr_present_op, 0.0f, 0.0f, SCR_W, SCR_H, 1.0f,
-                        U_DISP_0, V_DISP_0, U_DISP_1, V_DISP_1, COL_WHITE, COL_WHITE);
-    hacc_shdr_send_rect(&hdr_hud_op, 0.0f, 0.0f, SCR_W, 64.0f, 10.0f,
-                        0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
-    hacc_shdr_send_rect(&hdr_hud_op, 0.0f, 64.0f, SCR_W, 67.0f, 11.0f,
-                        0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
-    hacc_shdr_send_rect(&hdr_hud_op, 12.0f, 444.0f, 412.0f, 446.0f, 11.0f,
-                        0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
-    hacc_shdr_send_rect(&hdr_hud_op, 12.0f, 446.0f, 412.0f, 476.0f, 10.0f,
-                        0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
+    hacc_sq_rect(&hdr_present_op, 0.0f, 0.0f, SCR_W, SCR_H, 1.0f,
+                 U_DISP_0, V_DISP_0, U_DISP_1, V_DISP_1, COL_WHITE, COL_WHITE);
+    hacc_sq_rect(&hdr_hud_op, 0.0f, 0.0f, SCR_W, 64.0f, 10.0f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
+    hacc_sq_rect(&hdr_hud_op, 0.0f, 64.0f, SCR_W, 67.0f, 11.0f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
+    hacc_sq_rect(&hdr_hud_op, 12.0f, 444.0f, 412.0f, 446.0f, 11.0f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
+    hacc_sq_rect(&hdr_hud_op, 12.0f, 446.0f, 412.0f, 476.0f, 10.0f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
     pvr_list_finish();
 
     pvr_list_begin(PVR_LIST_TR_POLY);

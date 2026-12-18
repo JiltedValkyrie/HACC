@@ -8,6 +8,11 @@
 #ifdef HACC_NETSHOT_PREFIX
 #include "sh4der_netload.h"
 #endif
+#include "hacc/core/sq.h"
+#include "hacc/core/pass.h"
+#include "hacc/effects/neon_edge.h"
+#include "hacc/effects/cel_ink.h"
+#include "hacc/effects/thermal.h"
 #include <sh4zam/shz_sh4zam.h>
 #include <arch/timer.h>
 #include <stdint.h>
@@ -119,33 +124,15 @@ static char timing_lines[MODE_COUNT][48];
 static pvr_poly_hdr_t hdr_sky;
 static pvr_poly_hdr_t hdr_world;
 static pvr_poly_hdr_t hdr_tex_op;
-static pvr_poly_hdr_t hdr_tex_clamp;
 static pvr_poly_hdr_t hdr_post_op;
-static pvr_poly_hdr_t hdr_tex_acc2_load;
-static pvr_poly_hdr_t hdr_tex_acc2_add;
-static pvr_poly_hdr_t hdr_tex_mul_r0;
-static pvr_poly_hdr_t hdr_col_inv;
-static pvr_poly_hdr_t hdr_col_add_acc2;
-static pvr_poly_hdr_t hdr_col_mul_r0;
-static pvr_poly_hdr_t hdr_col_mul_acc2;
-static pvr_poly_hdr_t hdr_r1_load;
-static pvr_poly_hdr_t hdr_r1_inv;
-static pvr_poly_hdr_t hdr_r1_add_col;
 static pvr_poly_hdr_t hdr_hud_op;
 static pvr_poly_hdr_t hdr_hud_font;
 
-static void send_rect(const pvr_poly_hdr_t *hdr, float x0, float y0, float x1, float y1,
-                      float z, float u0, float v0, float u1, float v1,
-                      uint32_t c_top, uint32_t c_bot) {
-    uint32_t sq = sh4der_sqsend_begin();
+static hacc_fx_neon_edge_t shdr_neon;
+static hacc_fx_cel_ink_t   shdr_comic;
+static hacc_fx_thermal_t   shdr_therm;
 
-    sq = sh4der_sqsend_hdr(sq, hdr);
-    sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     x0, y0, z, u0, v0, c_top);
-    sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     x1, y0, z, u1, v0, c_top);
-    sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     x0, y1, z, u0, v1, c_bot);
-    sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL, x1, y1, z, u1, v1, c_bot);
-    sh4der_sqsend_end(sq);
-}
+#define send_rect hacc_sq_rect
 
 static void build_font_atlas(void) {
     uint32_t i;
@@ -210,9 +197,6 @@ static void compile_shaders(void) {
     cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
     pvr_poly_compile(&hdr_tex_op, &cxt);
 
-    cxt.gen.color_clamp = true;
-    pvr_poly_compile(&hdr_tex_clamp, &cxt);
-
     pvr_poly_cxt_txr(&cxt, PVR_LIST_OP_POLY, fmt, (int)RTT_TEX_W, (int)RTT_TEX_H,
                      rtt_post, PVR_FILTER_BILINEAR);
     cxt.gen.culling = PVR_CULLING_NONE;
@@ -220,73 +204,9 @@ static void compile_shaders(void) {
     cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
     pvr_poly_compile(&hdr_post_op, &cxt);
 
-    pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, fmt, (int)RTT_TEX_W, (int)RTT_TEX_H,
-                     rtt_scene, PVR_FILTER_BILINEAR);
-    cxt.gen.culling = PVR_CULLING_NONE;
-    cxt.txr.env = PVR_TXRENV_MODULATE;
-    cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
-    cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-    cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
-
-    cxt.blend.src = PVR_BLEND_ONE;
-    cxt.blend.dst = PVR_BLEND_ZERO;
-    cxt.blend.src_enable = false;
-    cxt.blend.dst_enable = true;
-    pvr_poly_compile(&hdr_tex_acc2_load, &cxt);
-
-    cxt.blend.dst = PVR_BLEND_ONE;
-    pvr_poly_compile(&hdr_tex_acc2_add, &cxt);
-
-    cxt.txr.env = PVR_TXRENV_REPLACE;
-    cxt.blend.src = PVR_BLEND_ONE;
-    cxt.blend.dst = PVR_BLEND_ZERO;
-    cxt.blend.src_enable = false;
-    cxt.blend.dst_enable = true;
-    pvr_poly_compile(&hdr_r1_load, &cxt);
-
-    cxt.blend.src = PVR_BLEND_ZERO;
-    cxt.blend.dst = PVR_BLEND_DESTCOLOR;
-    cxt.blend.src_enable = false;
-    cxt.blend.dst_enable = false;
-    pvr_poly_compile(&hdr_tex_mul_r0, &cxt);
-
-    pvr_poly_cxt_col(&cxt, PVR_LIST_TR_POLY);
-    cxt.gen.culling = PVR_CULLING_NONE;
-    cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-    cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
-
-    cxt.blend.src = PVR_BLEND_INVDESTCOLOR;
-    cxt.blend.dst = PVR_BLEND_ZERO;
-    cxt.blend.src_enable = false;
-    cxt.blend.dst_enable = false;
-    pvr_poly_compile(&hdr_col_inv, &cxt);
-
-    cxt.blend.dst_enable = true;
-    pvr_poly_compile(&hdr_r1_inv, &cxt);
-
-    cxt.blend.src = PVR_BLEND_ONE;
-    cxt.blend.dst = PVR_BLEND_ONE;
-    cxt.blend.src_enable = false;
-    cxt.blend.dst_enable = true;
-    pvr_poly_compile(&hdr_r1_add_col, &cxt);
-
-    cxt.blend.src = PVR_BLEND_ONE;
-    cxt.blend.dst = PVR_BLEND_ONE;
-    cxt.blend.src_enable = true;
-    cxt.blend.dst_enable = false;
-    pvr_poly_compile(&hdr_col_add_acc2, &cxt);
-
-    cxt.blend.src = PVR_BLEND_DESTCOLOR;
-    cxt.blend.dst = PVR_BLEND_ONE;
-    cxt.blend.src_enable = false;
-    cxt.blend.dst_enable = false;
-    pvr_poly_compile(&hdr_col_mul_r0, &cxt);
-
-    cxt.blend.src = PVR_BLEND_ZERO;
-    cxt.blend.dst = PVR_BLEND_DESTCOLOR;
-    cxt.blend.src_enable = false;
-    cxt.blend.dst_enable = false;
-    pvr_poly_compile(&hdr_col_mul_acc2, &cxt);
+    hacc_fx_neon_edge_init(&shdr_neon, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
+    hacc_fx_cel_ink_init(&shdr_comic, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
+    hacc_fx_thermal_init(&shdr_therm, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
 
     pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, font_fmt,
                      (int)FONT_TEX_SIDE, (int)FONT_TEX_SIDE,
@@ -530,15 +450,9 @@ static void record_pass_stats(uint64_t t0, uint64_t t1,
 }
 
 static void render_scene_rtt(float angle, uint32_t *cpu_us_out, uint32_t *gpu_us_out) {
-    const uint32_t saved_cfg2 = PVR_GET(PVR_FB_CFG_2);
-    uint64_t t0;
-    uint64_t t1;
+    hacc_rtt_pass_t pass;
 
-    sh4der_tilecut_begin(&cut, RTT_TW, RTT_TH);
-    PVR_SET(PVR_FB_CFG_2, CFG2_565_NODITHER);
-    t0 = timer_us_gettime64();
-    pvr_scene_begin_rtt(rtt_scene, RTT_W, RTT_PAD_H, RTT_TEX_W);
-    sh4der_pvrx_scene_begun();
+    hacc_rtt_begin(&cut, &pass, rtt_scene, RTT_W, RTT_H, RTT_TEX_W, RTT_TW, RTT_TH);
     pvr_list_begin(PVR_LIST_OP_POLY);
     send_rect(&hdr_sky, 0.0f, 0.0f, (float)RTT_W, (float)RTT_H, 0.01f,
               0.0f, 0.0f, 1.0f, 1.0f, COL_SKY_TOP, COL_SKY_BOT);
@@ -546,91 +460,25 @@ static void render_scene_rtt(float angle, uint32_t *cpu_us_out, uint32_t *gpu_us
     draw_lit_sphere(angle);
     draw_orbit_cube(angle);
     pvr_list_finish();
-    sh4der_pvrx_scene_finish();
-    t1 = timer_us_gettime64();
-    sh4der_pvrx_wait_idle();
-    PVR_SET(PVR_FB_CFG_2, saved_cfg2);
-    sh4der_tilecut_end(&cut);
-    record_pass_stats(t0, t1, cpu_us_out, gpu_us_out);
-}
-
-static void emit_edge_extract_tr(float x0, float y0, float x1, float y1, float z0) {
-    const float d = 1.5f / (float)RTT_TEX_W;
-
-    send_rect(&hdr_tex_acc2_load, x0, y0, x1, y1, z0 + 0.0f,
-              -d, -d, U_MAX - d, V_MAX - d, COL_AVG2_WEIGHT, COL_AVG2_WEIGHT);
-    send_rect(&hdr_tex_acc2_add,  x0, y0, x1, y1, z0 + 1.0f,
-               d,  d, U_MAX + d, V_MAX + d, COL_AVG2_WEIGHT, COL_AVG2_WEIGHT);
-    send_rect(&hdr_col_inv,       x0, y0, x1, y1, z0 + 2.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE, COL_WHITE);
-    send_rect(&hdr_col_add_acc2,  x0, y0, x1, y1, z0 + 3.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE, COL_WHITE);
-    send_rect(&hdr_col_inv,       x0, y0, x1, y1, z0 + 4.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE, COL_WHITE);
-    send_rect(&hdr_col_mul_r0,    x0, y0, x1, y1, z0 + 5.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE, COL_WHITE);
-    send_rect(&hdr_col_mul_r0,    x0, y0, x1, y1, z0 + 6.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE, COL_WHITE);
-}
-
-static void emit_thermal_tr(float x0, float y0, float x1, float y1, float z0) {
-    send_rect(&hdr_r1_load,      x0, y0, x1, y1, z0 + 0.0f,
-              0.0f, 0.0f, U_MAX, V_MAX, COL_WHITE, COL_WHITE);
-    send_rect(&hdr_r1_inv,       x0, y0, x1, y1, z0 + 1.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE, COL_WHITE);
-    send_rect(&hdr_r1_add_col,   x0, y0, x1, y1, z0 + 2.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_BRIGHT_THR, COL_BRIGHT_THR);
-    send_rect(&hdr_r1_inv,       x0, y0, x1, y1, z0 + 3.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE, COL_WHITE);
-    send_rect(&hdr_col_add_acc2, x0, y0, x1, y1, z0 + 4.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE, COL_WHITE);
+    hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
 }
 
 static void render_post_rtt(enum demo_mode mode, uint32_t *cpu_us_out, uint32_t *gpu_us_out) {
-    const uint32_t saved_cfg2 = PVR_GET(PVR_FB_CFG_2);
+    hacc_rtt_pass_t pass;
     const float w = (float)RTT_W;
     const float h = (float)RTT_H;
-    uint64_t t0;
-    uint64_t t1;
+    const float d = 1.5f / (float)RTT_TEX_W;
 
-    sh4der_tilecut_begin(&cut, RTT_TW, RTT_TH);
-    PVR_SET(PVR_FB_CFG_2, CFG2_565_NODITHER);
-    t0 = timer_us_gettime64();
-    pvr_scene_begin_rtt(rtt_post, RTT_W, RTT_PAD_H, RTT_TEX_W);
-    sh4der_pvrx_scene_begun();
-
-    pvr_list_begin(PVR_LIST_OP_POLY);
-    if (mode == MODE_THERMAL) {
-        send_rect(&hdr_tex_clamp, 0.0f, 0.0f, w, h, 1.0f,
-                  0.0f, 0.0f, U_MAX, V_MAX, COL_WHITE, COL_WHITE);
-    } else {
-        send_rect(&hdr_tex_op, 0.0f, 0.0f, w, h, 1.0f,
-                  0.0f, 0.0f, U_MAX, V_MAX, COL_WHITE, COL_WHITE);
-    }
-    pvr_list_finish();
-
-    pvr_list_begin(PVR_LIST_TR_POLY);
+    hacc_rtt_begin(&cut, &pass, rtt_post, RTT_W, RTT_H, RTT_TEX_W, RTT_TW, RTT_TH);
     if (mode == MODE_NEON) {
-        emit_edge_extract_tr(0.0f, 0.0f, w, h, 2.0f);
-        send_rect(&hdr_col_mul_acc2, 0.0f, 0.0f, w, h, 9.0f,
-                  0.0f, 0.0f, 1.0f, 1.0f, COL_NEON_TINT, COL_NEON_TINT);
+        hacc_fx_neon_edge_emit(&shdr_neon, w, h, U_MAX, V_MAX, d, d, COL_NEON_TINT);
     } else if (mode == MODE_COMIC) {
-        emit_edge_extract_tr(0.0f, 0.0f, w, h, 2.0f);
-        send_rect(&hdr_col_inv, 0.0f, 0.0f, w, h, 9.0f,
-                  0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE, COL_WHITE);
-        send_rect(&hdr_tex_mul_r0, 0.0f, 0.0f, w, h, 10.0f,
-                  0.0f, 0.0f, U_MAX, V_MAX, COL_WHITE, COL_WHITE);
+        hacc_fx_cel_ink_emit(&shdr_comic, w, h, U_MAX, V_MAX, d, d, HACC_COL_WHITE, 0);
     } else if (mode == MODE_THERMAL) {
-        emit_thermal_tr(0.0f, 0.0f, w, h, 2.0f);
+        hacc_fx_thermal_emit(&shdr_therm, w, h, U_MAX, V_MAX,
+                             CLAMP_THERM_LO, CLAMP_THERM_HI, COL_BRIGHT_THR);
     }
-    pvr_list_finish();
-
-    sh4der_pvrx_scene_finish();
-    t1 = timer_us_gettime64();
-    sh4der_pvrx_wait_idle();
-    PVR_SET(PVR_FB_CFG_2, saved_cfg2);
-    sh4der_tilecut_end(&cut);
-    record_pass_stats(t0, t1, cpu_us_out, gpu_us_out);
+    hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
 }
 
 static void render_screen_present(enum demo_mode mode, uint32_t *cpu_us_out, uint32_t *gpu_us_out) {
@@ -909,8 +757,6 @@ int main(void) {
 
     build_font_atlas();
     compile_shaders();
-    PVR_SET(PVR_COLOR_CLAMP_MIN, CLAMP_THERM_LO);
-    PVR_SET(PVR_COLOR_CLAMP_MAX, CLAMP_THERM_HI);
 
     calibrate_modes();
 
@@ -925,8 +771,7 @@ int main(void) {
 
 cleanup:
     sh4der_tilecut_end(&cut);
-    PVR_SET(PVR_COLOR_CLAMP_MIN, CLAMP_OPEN_LO);
-    PVR_SET(PVR_COLOR_CLAMP_MAX, CLAMP_OPEN_HI);
+    hacc_clamp_open();
     sh4der_pvrx_wait_idle();
     sh4der_pvrx_ta_errors(&ta_now);
     printf("pvr_shader_demo: ta_errs=");

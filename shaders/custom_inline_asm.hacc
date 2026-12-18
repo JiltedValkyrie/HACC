@@ -1,0 +1,15 @@
+/* HACC Shader: GLSL-like surface with CUDA PTX-style inline HACC-ASM */
+
+shader CustomInlineAsm(sampler2D ColorA, sampler2D LUT_RecipB, vec3 Gain, vec3 Bias) {
+    vec3 boosted;
+    vec3 divided;
+
+    hacc_asm(
+        "fma.r0   %r0, %1, %2, %3;"
+        "div.pal8 %0, %r0, %4;"
+        : "=r0"(divided)
+        : "tex"(ColorA), "c"(Gain), "o"(Bias), "tex"(LUT_RecipB)
+    );
+
+    out.Color = divided;
+}

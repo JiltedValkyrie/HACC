@@ -1,0 +1,49 @@
+/*
+ * HACC Core: Types, register masks, pin types, and standard color constants.
+ */
+
+#ifndef HACC_CORE_TYPES_H
+#define HACC_CORE_TYPES_H
+
+#include <stdint.h>
+
+#define HACC_COL_WHITE       0xffffffffu
+#define HACC_COL_BLACK       0xff000000u
+#define HACC_COL_HALF        0xff808080u
+
+enum hacc_reg_mask {
+    HACC_REG_R0    = 0x01u,
+    HACC_REG_R1    = 0x02u,
+    HACC_REG_A0    = 0x04u,
+    HACC_REG_A1    = 0x08u,
+    HACC_REG_OARGB = 0x10u,
+    HACC_REG_CLAMP = 0x20u,
+    HACC_REG_Z     = 0x40u,
+    HACC_REG_MOD   = 0x80u
+};
+
+enum hacc_pin_type {
+    HACC_PIN_FLOAT = 0,
+    HACC_PIN_VEC2,
+    HACC_PIN_VEC3,
+    HACC_PIN_VEC4,
+    HACC_PIN_SAMPLER2D,
+    HACC_PIN_BOOL
+};
+
+typedef struct hacc_rect {
+    float x0;
+    float y0;
+    float x1;
+    float y1;
+    float z;
+} hacc_rect_t;
+
+typedef struct hacc_uv {
+    float u0;
+    float v0;
+    float u1;
+    float v1;
+} hacc_uv_t;
+
+#endif

@@ -2,6 +2,7 @@ OUT_DIR        ?= build
 SH4DER_PVR_DIR ?= ../sh4der-pvr
 SH4ZAM_DIR     ?= $(SH4DER_PVR_DIR)/third_party/sh4zam
 KOSMATHS_DIR   ?= $(SH4DER_PVR_DIR)/third_party/kosmaths
+HOST_CC        ?= gcc
 
 CFLAGS  = -O2 -Wall -Wextra -Iinclude \
           -I$(SH4DER_PVR_DIR)/include \
@@ -11,13 +12,16 @@ CFLAGS  = -O2 -Wall -Wextra -Iinclude \
 LIBS    = $(SH4DER_PVR_DIR)/build/libsh4der_core.a \
           $(SH4ZAM_DIR)/build/libsh4zam.a
 
+HACC_HDRS   = $(wildcard include/hacc/*.h include/hacc/*/*.h)
 DEMO_ELF    = $(OUT_DIR)/hacc_demo_60fps.elf
 FIGHT_ELF   = $(OUT_DIR)/hacc_anime_fight_60fps.elf
 PROBE01_ELF = $(OUT_DIR)/probe01_alu_proof.elf
 PROBE02_ELF = $(OUT_DIR)/probe02_shader_doors.elf
 PROBE03_ELF = $(OUT_DIR)/probe03_shader_vm.elf
+PROBE04_ELF = $(OUT_DIR)/probe04_alu_extended.elf
+HOST_TEST   = $(OUT_DIR)/test_hacc_asm
 
-.PHONY: all demo fight probes clean
+.PHONY: all demo fight probes test-host clean
 
 all: demo fight probes
 
@@ -25,15 +29,15 @@ demo: $(DEMO_ELF)
 
 fight: $(FIGHT_ELF)
 
-probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF)
+probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF)
 
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
 
-$(DEMO_ELF): examples/shader_demo_60fps/main.c include/hacc_vm.h | $(OUT_DIR)
+$(DEMO_ELF): examples/shader_demo_60fps/main.c $(HACC_HDRS) | $(OUT_DIR)
 	kos-cc $(CFLAGS) examples/shader_demo_60fps/main.c $(LIBS) -o $@
 
-$(FIGHT_ELF): examples/anime_fight_60fps/main.c include/hacc_shaders.h | $(OUT_DIR)
+$(FIGHT_ELF): examples/anime_fight_60fps/main.c $(HACC_HDRS) | $(OUT_DIR)
 	kos-cc $(CFLAGS) examples/anime_fight_60fps/main.c $(LIBS) -o $@
 
 $(PROBE01_ELF): probes/01_alu_proof/main.c | $(OUT_DIR)
@@ -44,6 +48,13 @@ $(PROBE02_ELF): probes/02_shader_doors/main.c | $(OUT_DIR)
 
 $(PROBE03_ELF): probes/03_shader_vm/main.c | $(OUT_DIR)
 	kos-cc $(CFLAGS) probes/03_shader_vm/main.c $(LIBS) -o $@
+
+$(PROBE04_ELF): probes/04_alu_extended/main.c $(HACC_HDRS) | $(OUT_DIR)
+	kos-cc $(CFLAGS) probes/04_alu_extended/main.c $(LIBS) -o $@
+
+test-host: tests/test_hacc_asm.c $(HACC_HDRS) | $(OUT_DIR)
+	$(HOST_CC) -O2 -Wall -Wextra -Iinclude tests/test_hacc_asm.c -o $(HOST_TEST)
+	$(HOST_TEST)
 
 clean:
 	rm -rf $(OUT_DIR)
