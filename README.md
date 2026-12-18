@@ -81,13 +81,20 @@ HACC separates bare-metal GPU primitives, composable Material Functions, and nod
 
 ## Building & Testing
 
-Run portable host unit tests (requires `gcc` or `clang`):
+Run portable host unit tests with zero external dependencies (requires `gcc` or `clang`):
 
 ```sh
 make test-host
 ```
 
-Build all Dreamcast demos and hardware probes (requires [KallistiOS](https://github.com/KallistiOS/KallistiOS) `environ.sh` plus `SH4DER-PVR`, `SH4ZAM`, and `KOSMATHS`):
+Build all Dreamcast demos and hardware probes (requires [KallistiOS](https://github.com/KallistiOS/KallistiOS) `environ.sh` sourced). Fetch the pinned `SH4DER-PVR` (`e3006d5`), `kosmaths` (`c9ca408`), and `sh4zam` (`60eda9e`) build dependencies on demand with `make deps`:
+
+```sh
+make deps
+make
+```
+
+To point at an existing local checkout instead of fetching into `third_party/`:
 
 ```sh
 make SH4DER_PVR_DIR=/path/to/sh4der-pvr

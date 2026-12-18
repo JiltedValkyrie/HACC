@@ -1,5 +1,6 @@
 OUT_DIR        ?= build
-SH4DER_PVR_DIR ?= ../sh4der-pvr
+DEPS_DIR       ?= third_party
+SH4DER_PVR_DIR ?= $(DEPS_DIR)/sh4der-pvr
 SH4ZAM_DIR     ?= $(SH4DER_PVR_DIR)/third_party/sh4zam
 KOSMATHS_DIR   ?= $(SH4DER_PVR_DIR)/third_party/kosmaths
 HOST_CC        ?= gcc
@@ -21,9 +22,19 @@ PROBE03_ELF = $(OUT_DIR)/probe03_shader_vm.elf
 PROBE04_ELF = $(OUT_DIR)/probe04_alu_extended.elf
 HOST_TEST   = $(OUT_DIR)/test_hacc_asm
 
-.PHONY: all demo fight probes test-host clean
+.PHONY: all demo fight probes deps check-deps test-host clean
 
 all: demo fight probes
+
+deps:
+	sh tools/fetch_deps.sh "$(DEPS_DIR)"
+
+check-deps:
+	@test -f "$(SH4DER_PVR_DIR)/build/libsh4der_core.a" -a -f "$(SH4ZAM_DIR)/build/libsh4zam.a" || { \
+		echo "Missing Dreamcast demo dependencies ($(SH4DER_PVR_DIR))."; \
+		echo "Run 'make deps' (with KallistiOS environ.sh sourced) or pass SH4DER_PVR_DIR=/path/to/sh4der-pvr."; \
+		exit 1; \
+	}
 
 demo: $(DEMO_ELF)
 
@@ -34,22 +45,22 @@ probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF)
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
 
-$(DEMO_ELF): examples/shader_demo_60fps/main.c $(HACC_HDRS) | $(OUT_DIR)
+$(DEMO_ELF): examples/shader_demo_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) examples/shader_demo_60fps/main.c $(LIBS) -o $@
 
-$(FIGHT_ELF): examples/anime_fight_60fps/main.c $(HACC_HDRS) | $(OUT_DIR)
+$(FIGHT_ELF): examples/anime_fight_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) examples/anime_fight_60fps/main.c $(LIBS) -o $@
 
-$(PROBE01_ELF): probes/01_alu_proof/main.c | $(OUT_DIR)
+$(PROBE01_ELF): probes/01_alu_proof/main.c | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/01_alu_proof/main.c $(LIBS) -o $@
 
-$(PROBE02_ELF): probes/02_shader_doors/main.c | $(OUT_DIR)
+$(PROBE02_ELF): probes/02_shader_doors/main.c | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/02_shader_doors/main.c $(LIBS) -o $@
 
-$(PROBE03_ELF): probes/03_shader_vm/main.c | $(OUT_DIR)
+$(PROBE03_ELF): probes/03_shader_vm/main.c | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/03_shader_vm/main.c $(LIBS) -o $@
 
-$(PROBE04_ELF): probes/04_alu_extended/main.c $(HACC_HDRS) | $(OUT_DIR)
+$(PROBE04_ELF): probes/04_alu_extended/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/04_alu_extended/main.c $(LIBS) -o $@
 
 test-host: tests/test_hacc_asm.c $(HACC_HDRS) | $(OUT_DIR)
