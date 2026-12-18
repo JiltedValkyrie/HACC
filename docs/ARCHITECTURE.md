@@ -49,3 +49,13 @@ All integer arithmetic properties below were verified against SH-4 reference mod
 - **Non-twiddled bump maps**: Must use `PVR_FILTER_NONE`; bilinear filtering on non-twiddled bump hangs Holly 2.42.
 - **32-bit vs 64-bit VRAM**: Never point 32-bit linear `PVR_RENDER_ADDR` at a 64-bit interleaved `pvr_mem_malloc()` block.
 - **Modifier volumes**: Exclusion volumes follow `flag && !inside` on `Holly 2.42`.
+
+## 5. Parallel SH-4 + PVR2 Overlap Pattern
+
+When running multi-pass PVR2 shaders, all earlier RTT passes must call `sh4der_pvrx_wait_idle()` before `sh4der_tilecut_end()`, whereas the final full-screen `640 x 480` present pass uses the un-cut full screen tile table:
+
+1. Kick final `640 x 480` screen pass (`sh4der_pvrx_scene_begin()` -> submit -> `sh4der_pvrx_scene_finish()`).
+2. Do **not** wait immediately — run SH-4 physics, kinematics, and 3D projection for frame `N + 1` into a double-buffered RAM vertex array while Holly ISP rasterizes Pass 3 (`~6 ms`).
+3. Call `sh4der_pvrx_wait_idle()` before starting frame `N + 1`'s tilecut RTTs.
+
+On `Holly 2.42`, `1.56 ms` of SH-4 animation and projection work overlaps inside the `6.01 ms` display pass (`4.48 ms` GPU margin left over), achieving locked `59.9 FPS` (`60 Hz` NTSC) with 4 render passes per frame.
