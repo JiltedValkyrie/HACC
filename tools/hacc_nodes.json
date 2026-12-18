@@ -1,16 +1,40 @@
 {
+  "copyright": "Copyright (c) 2026 Jilted Valkyrie",
+  "license": "See LICENSE (NOT MIT). Complete repository distribution only.",
+  "wiki": "wiki/README.md (setup, screenshots, documentation, recommended-settings, benchmarks)",
+  "notice": "NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file, routine, shader, or node schema from HACC on its own. Projects MUST use the whole repository intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.",
   "schema_version": "1.0",
   "target": "dreamcast-pvr2-holly",
   "tool": "KOSMOS Designer",
-  "registers": ["R0", "ACC2", "A0", "A1", "OARGB", "CLAMP", "Z", "MODVOL"],
+  "registers": [
+    "R0",
+    "ACC2",
+    "A0",
+    "A1",
+    "OARGB",
+    "CLAMP",
+    "Z",
+    "MODVOL"
+  ],
   "nodes": [
     {
       "id": "SceneColor",
       "category": "io",
       "header": "hacc/math/sample.h",
       "inputs": [],
-      "outputs": [{"name": "Color", "type": "vec3"}, {"name": "Alpha", "type": "float"}],
-      "regs_used": ["R0"],
+      "outputs": [
+        {
+          "name": "Color",
+          "type": "vec3"
+        },
+        {
+          "name": "Alpha",
+          "type": "float"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": true,
       "asm_template": "mov.r0 %r0, %scene_tex;"
@@ -19,9 +43,30 @@
       "id": "TextureSample",
       "category": "io",
       "header": "hacc/math/sample.h",
-      "inputs": [{"name": "Sampler", "type": "sampler2D"}, {"name": "UV", "type": "vec2", "default": "screen_uv"}],
-      "outputs": [{"name": "Color", "type": "vec3"}, {"name": "Alpha", "type": "float"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "Sampler",
+          "type": "sampler2D"
+        },
+        {
+          "name": "UV",
+          "type": "vec2",
+          "default": "screen_uv"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Color",
+          "type": "vec3"
+        },
+        {
+          "name": "Alpha",
+          "type": "float"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "mov.r0 %out, %sampler;"
@@ -30,9 +75,21 @@
       "id": "ShaderOutput",
       "category": "io",
       "header": "hacc/core/pass.h",
-      "inputs": [{"name": "BaseColor", "type": "vec3"}, {"name": "Opacity", "type": "float", "default": "1.0"}],
+      "inputs": [
+        {
+          "name": "BaseColor",
+          "type": "vec3"
+        },
+        {
+          "name": "Opacity",
+          "type": "float",
+          "default": "1.0"
+        }
+      ],
       "outputs": [],
-      "regs_used": ["R0"],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 0,
       "requires_rtt": false,
       "asm_template": ""
@@ -41,9 +98,26 @@
       "id": "Add",
       "category": "math",
       "header": "hacc/math/blend_alu.h",
-      "inputs": [{"name": "A", "type": "vec3"}, {"name": "B", "type": "vec3"}],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0", "ACC2"],
+      "inputs": [
+        {
+          "name": "A",
+          "type": "vec3"
+        },
+        {
+          "name": "B",
+          "type": "vec3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "ACC2"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "add.r0 %A, %B;"
@@ -52,9 +126,25 @@
       "id": "Multiply",
       "category": "math",
       "header": "hacc/math/blend_alu.h",
-      "inputs": [{"name": "A", "type": "vec3"}, {"name": "B", "type": "vec3"}],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "A",
+          "type": "vec3"
+        },
+        {
+          "name": "B",
+          "type": "vec3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "mul.r0 %A, %B;"
@@ -63,9 +153,26 @@
       "id": "SubtractClamp0",
       "category": "math",
       "header": "hacc/math/blend_alu.h",
-      "inputs": [{"name": "A", "type": "vec3"}, {"name": "B", "type": "vec3"}],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0", "ACC2"],
+      "inputs": [
+        {
+          "name": "A",
+          "type": "vec3"
+        },
+        {
+          "name": "B",
+          "type": "vec3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "ACC2"
+      ],
       "tsp_layers": 3,
       "requires_rtt": false,
       "asm_template": "sub.r0.r1 %A, %B;"
@@ -74,9 +181,21 @@
       "id": "OneMinus",
       "category": "math",
       "header": "hacc/math/blend_alu.h",
-      "inputs": [{"name": "X", "type": "vec3"}],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "X",
+          "type": "vec3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "inv.r0 %X;"
@@ -85,9 +204,21 @@
       "id": "Scale2x",
       "category": "math",
       "header": "hacc/math/blend_alu.h",
-      "inputs": [{"name": "X", "type": "vec3"}],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "X",
+          "type": "vec3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "shl1.r0 %X;"
@@ -97,12 +228,31 @@
       "category": "math",
       "header": "hacc/math/blend_alu.h",
       "inputs": [
-        {"name": "Tex", "type": "sampler2D"},
-        {"name": "Scale", "type": "vec3", "default": "1,1,1"},
-        {"name": "Bias", "type": "vec3", "default": "0,0,0"}
+        {
+          "name": "Tex",
+          "type": "sampler2D"
+        },
+        {
+          "name": "Scale",
+          "type": "vec3",
+          "default": "1,1,1"
+        },
+        {
+          "name": "Bias",
+          "type": "vec3",
+          "default": "0,0,0"
+        }
       ],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0", "OARGB"],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "OARGB"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "fma.r0 %Result, %Tex, %Scale, %Bias;"
@@ -111,9 +261,30 @@
       "id": "AlphaMaskLerp",
       "category": "math",
       "header": "hacc/math/blend_alu.h",
-      "inputs": [{"name": "A", "type": "vec3"}, {"name": "B", "type": "vec3"}, {"name": "Alpha", "type": "float"}],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0", "A0"],
+      "inputs": [
+        {
+          "name": "A",
+          "type": "vec3"
+        },
+        {
+          "name": "B",
+          "type": "vec3"
+        },
+        {
+          "name": "Alpha",
+          "type": "float"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "A0"
+      ],
       "tsp_layers": 2,
       "requires_rtt": false,
       "asm_template": "mask.a0 %A, %B, %Alpha;"
@@ -122,9 +293,25 @@
       "id": "PalDivide",
       "category": "math",
       "header": "hacc/math/lut_pal.h",
-      "inputs": [{"name": "Numerator", "type": "sampler2D"}, {"name": "Denominator", "type": "sampler2D"}],
-      "outputs": [{"name": "Quotient", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "Numerator",
+          "type": "sampler2D"
+        },
+        {
+          "name": "Denominator",
+          "type": "sampler2D"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Quotient",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 2,
       "requires_rtt": false,
       "asm_template": "div.pal8 %Quotient, %Numerator, %Denominator;"
@@ -133,9 +320,21 @@
       "id": "PalSqrt",
       "category": "math",
       "header": "hacc/math/lut_pal.h",
-      "inputs": [{"name": "Index8BPP", "type": "sampler2D"}],
-      "outputs": [{"name": "Sqrt", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "Index8BPP",
+          "type": "sampler2D"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Sqrt",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "lut.pal8 %Sqrt, %Index8BPP, sqrt;"
@@ -144,9 +343,21 @@
       "id": "PalPow",
       "category": "math",
       "header": "hacc/math/lut_pal.h",
-      "inputs": [{"name": "Index8BPP", "type": "sampler2D"}],
-      "outputs": [{"name": "Pow2", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "Index8BPP",
+          "type": "sampler2D"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Pow2",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "lut.pal8 %Pow2, %Index8BPP, pow2;"
@@ -155,9 +366,21 @@
       "id": "PalACESTonemap",
       "category": "math",
       "header": "hacc/math/lut_pal.h",
-      "inputs": [{"name": "Index8BPP", "type": "sampler2D"}],
-      "outputs": [{"name": "LDR", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "Index8BPP",
+          "type": "sampler2D"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LDR",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "lut.pal8 %LDR, %Index8BPP, aces;"
@@ -166,9 +389,21 @@
       "id": "YuvSignedMat3",
       "category": "math",
       "header": "hacc/math/yuv_signed.h",
-      "inputs": [{"name": "YUV422", "type": "sampler2D"}],
-      "outputs": [{"name": "RGB", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "YUV422",
+          "type": "sampler2D"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "RGB",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "mat3.yuv %RGB, %YUV422;"
@@ -177,9 +412,26 @@
       "id": "BumpTrigLight",
       "category": "math",
       "header": "hacc/math/trig_bump.h",
-      "inputs": [{"name": "NormalSR", "type": "sampler2D"}, {"name": "K123Q", "type": "vec4"}],
-      "outputs": [{"name": "Diffuse", "type": "vec3"}],
-      "regs_used": ["R0", "OARGB"],
+      "inputs": [
+        {
+          "name": "NormalSR",
+          "type": "sampler2D"
+        },
+        {
+          "name": "K123Q",
+          "type": "vec4"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Diffuse",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "OARGB"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "bump.trig %Diffuse, %NormalSR, %K123Q;"
@@ -188,9 +440,21 @@
       "id": "FogTableRamp",
       "category": "math",
       "header": "hacc/math/fog_ramp.h",
-      "inputs": [{"name": "DepthIW", "type": "float"}],
-      "outputs": [{"name": "FogBlend", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "DepthIW",
+          "type": "float"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FogBlend",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 0,
       "requires_rtt": false,
       "asm_template": "fog.ramp %DepthIW;"
@@ -199,9 +463,26 @@
       "id": "MipBiasBlur",
       "category": "math",
       "header": "hacc/math/mip_blur.h",
-      "inputs": [{"name": "MipTex", "type": "sampler2D"}, {"name": "BiasLevel", "type": "float", "default": "3.0"}],
-      "outputs": [{"name": "Blurred", "type": "vec3"}],
-      "regs_used": ["R0"],
+      "inputs": [
+        {
+          "name": "MipTex",
+          "type": "sampler2D"
+        },
+        {
+          "name": "BiasLevel",
+          "type": "float",
+          "default": "3.0"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Blurred",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "mip.bias %Blurred, %MipTex, %BiasLevel;"
@@ -210,9 +491,30 @@
       "id": "StepCompare",
       "category": "math",
       "header": "hacc/math/compare.h",
-      "inputs": [{"name": "X", "type": "vec3"}, {"name": "Lo", "type": "vec3"}, {"name": "Hi", "type": "vec3"}],
-      "outputs": [{"name": "Stepped", "type": "vec3"}],
-      "regs_used": ["R0", "CLAMP"],
+      "inputs": [
+        {
+          "name": "X",
+          "type": "vec3"
+        },
+        {
+          "name": "Lo",
+          "type": "vec3"
+        },
+        {
+          "name": "Hi",
+          "type": "vec3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "Stepped",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "CLAMP"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "clamp.step %Stepped, %X, %Lo, %Hi;"
@@ -221,9 +523,25 @@
       "id": "Blur2Tap",
       "category": "math",
       "header": "hacc/math/sample.h",
-      "inputs": [{"name": "Tex", "type": "sampler2D"}, {"name": "DeltaUV", "type": "vec2"}],
-      "outputs": [{"name": "BlurR1", "type": "vec3"}],
-      "regs_used": ["ACC2"],
+      "inputs": [
+        {
+          "name": "Tex",
+          "type": "sampler2D"
+        },
+        {
+          "name": "DeltaUV",
+          "type": "vec2"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "BlurR1",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "ACC2"
+      ],
       "tsp_layers": 2,
       "requires_rtt": false,
       "asm_template": "mov.r1 %BlurR1, %Tex(-d); add.r1 %BlurR1, %Tex(+d);"
@@ -233,13 +551,36 @@
       "category": "effects",
       "header": "hacc/effects/cel_ink.h",
       "inputs": [
-        {"name": "SceneTex", "type": "sampler2D"},
-        {"name": "EdgeDelta", "type": "vec2", "default": "0.0055,0.0055"},
-        {"name": "BloomThreshold", "type": "vec3", "default": "0.85,0.85,0.85"},
-        {"name": "ImpactInvert", "type": "bool", "default": "false"}
+        {
+          "name": "SceneTex",
+          "type": "sampler2D"
+        },
+        {
+          "name": "EdgeDelta",
+          "type": "vec2",
+          "default": "0.0055,0.0055"
+        },
+        {
+          "name": "BloomThreshold",
+          "type": "vec3",
+          "default": "0.85,0.85,0.85"
+        },
+        {
+          "name": "ImpactInvert",
+          "type": "bool",
+          "default": "false"
+        }
       ],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0", "ACC2"],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "ACC2"
+      ],
       "tsp_layers": 15,
       "requires_rtt": true,
       "asm_template": ""
@@ -249,14 +590,40 @@
       "category": "effects",
       "header": "hacc/effects/vol_cloud.h",
       "inputs": [
-        {"name": "NoiseTex", "type": "sampler2D"},
-        {"name": "WindUV", "type": "vec2"},
-        {"name": "SunOffsetUV", "type": "vec2", "default": "0.055,-0.045"},
-        {"name": "SunTint", "type": "vec3", "default": "1.0,0.95,0.85"},
-        {"name": "SkyAmbient", "type": "vec3", "default": "0.02,0.03,0.08"}
+        {
+          "name": "NoiseTex",
+          "type": "sampler2D"
+        },
+        {
+          "name": "WindUV",
+          "type": "vec2"
+        },
+        {
+          "name": "SunOffsetUV",
+          "type": "vec2",
+          "default": "0.055,-0.045"
+        },
+        {
+          "name": "SunTint",
+          "type": "vec3",
+          "default": "1.0,0.95,0.85"
+        },
+        {
+          "name": "SkyAmbient",
+          "type": "vec3",
+          "default": "0.02,0.03,0.08"
+        }
       ],
-      "outputs": [{"name": "Cloud", "type": "vec3"}],
-      "regs_used": ["R0", "ACC2"],
+      "outputs": [
+        {
+          "name": "Cloud",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "ACC2"
+      ],
       "tsp_layers": 13,
       "requires_rtt": false,
       "asm_template": ""
@@ -266,11 +633,26 @@
       "category": "effects",
       "header": "hacc/effects/bloom.h",
       "inputs": [
-        {"name": "SceneTex", "type": "sampler2D"},
-        {"name": "Threshold", "type": "vec3", "default": "0.55,0.55,0.55"}
+        {
+          "name": "SceneTex",
+          "type": "sampler2D"
+        },
+        {
+          "name": "Threshold",
+          "type": "vec3",
+          "default": "0.55,0.55,0.55"
+        }
       ],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0", "ACC2"],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "ACC2"
+      ],
       "tsp_layers": 6,
       "requires_rtt": true,
       "asm_template": ""
@@ -280,12 +662,31 @@
       "category": "effects",
       "header": "hacc/effects/neon_edge.h",
       "inputs": [
-        {"name": "SceneTex", "type": "sampler2D"},
-        {"name": "EdgeDelta", "type": "vec2", "default": "0.0055,0.0055"},
-        {"name": "Tint", "type": "vec3", "default": "0.16,0.97,1.0"}
+        {
+          "name": "SceneTex",
+          "type": "sampler2D"
+        },
+        {
+          "name": "EdgeDelta",
+          "type": "vec2",
+          "default": "0.0055,0.0055"
+        },
+        {
+          "name": "Tint",
+          "type": "vec3",
+          "default": "0.16,0.97,1.0"
+        }
       ],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0", "ACC2"],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "ACC2"
+      ],
       "tsp_layers": 9,
       "requires_rtt": true,
       "asm_template": ""
@@ -295,13 +696,37 @@
       "category": "effects",
       "header": "hacc/effects/thermal.h",
       "inputs": [
-        {"name": "SceneTex", "type": "sampler2D"},
-        {"name": "Threshold", "type": "vec3", "default": "0.55,0.55,0.55"},
-        {"name": "ClampLo", "type": "vec3", "default": "1.0,0.12,0.82"},
-        {"name": "ClampHi", "type": "vec3", "default": "0.44,0.88,0.34"}
+        {
+          "name": "SceneTex",
+          "type": "sampler2D"
+        },
+        {
+          "name": "Threshold",
+          "type": "vec3",
+          "default": "0.55,0.55,0.55"
+        },
+        {
+          "name": "ClampLo",
+          "type": "vec3",
+          "default": "1.0,0.12,0.82"
+        },
+        {
+          "name": "ClampHi",
+          "type": "vec3",
+          "default": "0.44,0.88,0.34"
+        }
       ],
-      "outputs": [{"name": "Result", "type": "vec3"}],
-      "regs_used": ["R0", "ACC2", "CLAMP"],
+      "outputs": [
+        {
+          "name": "Result",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "ACC2",
+        "CLAMP"
+      ],
       "tsp_layers": 6,
       "requires_rtt": true,
       "asm_template": ""
@@ -310,9 +735,26 @@
       "id": "CustomHaccAsm",
       "category": "asm",
       "header": "hacc/core/asm.h",
-      "inputs": [{"name": "In0", "type": "vec3"}, {"name": "In1", "type": "vec3"}],
-      "outputs": [{"name": "OutR0", "type": "vec3"}],
-      "regs_used": ["R0", "ACC2"],
+      "inputs": [
+        {
+          "name": "In0",
+          "type": "vec3"
+        },
+        {
+          "name": "In1",
+          "type": "vec3"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "OutR0",
+          "type": "vec3"
+        }
+      ],
+      "regs_used": [
+        "R0",
+        "ACC2"
+      ],
       "tsp_layers": 1,
       "requires_rtt": false,
       "asm_template": "hacc_asm(\"sub.r0.r1 %0, %1, %2;\" : \"=r0\"(OutR0) : \"r0\"(In0), \"r1\"(In1));"

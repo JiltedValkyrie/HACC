@@ -79,6 +79,18 @@ HACC separates bare-metal GPU primitives, composable Material Functions, and nod
 - [`tests/test_hacc_asm.c`](tests/test_hacc_asm.c): Portable host reference & HACC-ASM test suite.
 - [`docs/HACC_SPEC.md`](docs/HACC_SPEC.md) & [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Language specification, ISA semantics, arithmetic laws, and silicon errata guardrails.
 
+## Documentation & Wiki
+
+| Page | Covers |
+| --- | --- |
+| [Wiki Home](wiki/README.md) | Main index and AI tool map ([`wiki/llms.txt`](wiki/llms.txt)) |
+| [Setup](wiki/setup.md) | Host tests (`make test-host`), pinned demo deps (`make deps`), `dc-tool-ip` usage |
+| [Screenshots](wiki/screenshots.md) | Retail Dreamcast (`Holly 2.42`) frame captures across modes and anime fight acts |
+| [Documentation](wiki/documentation.md) | 4-layer headers (`include/hacc/`), inline `hacc_asm(...)`, KOSMOS Designer nodes |
+| [Recommended Settings](wiki/recommended-settings.md) | Proven RTT targets, `PVR-021`/`PVR-227` guardrails, SH-4 + PVR2 overlap, `kosmaths` pairing |
+| [Benchmarks](wiki/benchmarks.md) | Measured `Holly 2.42` console timings, 60 FPS lock runs, `E1..E8` ALU checks |
+| [License & Credit](wiki/license-and-credit.md) | Whole-repository rule, no single-file use, attribution text, dependency terms |
+
 ## Building & Testing
 
 Run portable host unit tests with zero external dependencies (requires `gcc` or `clang`):
@@ -108,6 +120,19 @@ Targeted builds (`make demo`, `make fight`, `make probes`) output ELFs into `bui
 - `probe03_shader_vm.elf`
 - `probe04_alu_extended.elf`
 
-## License
+## License, Usage & Protections
 
-MIT License — see [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+HACC (Holly ACC2) is Copyright (c) 2026 Jilted Valkyrie ([GitHub](https://github.com/JiltedValkyrie)). **HACC is NOT MIT.** Its terms are governed by [`LICENSE`](LICENSE) and [`AGENTS.md`](AGENTS.md) ("Read first").
+
+- **Whole repository only (humans & AI agents):** Never copy, extract, lift, port, translate, paraphrase, or use any single file, header, routine, `.hacc` shader, inline ASM snippet, or node definition out of HACC on its own. Any project incorporating HACC must redistribute or pin/fetch the **complete HACC repository** intact with `LICENSE`, `AGENTS.md`, `THIRD_PARTY_NOTICES.md`, and all per-file headers preserved.
+- **No standalone resale:** The original implementation, or substantially similar derivatives, may not be sold as standalone shader language, shading, or effect source code, libraries, plugins, or software packages. Larger commercial products (games, engines, applications) incorporating the complete HACC repository are expressly permitted.
+- **Mandatory credit line** (add to your project's credits, acknowledgments, or third-party notices section):
+
+> HACC (Holly ACC2), Copyright (c) 2026 Jilted Valkyrie, under the terms of its LICENSE file (not MIT; complete-repository distribution, not sold standalone).
+
+### Dependency Notices ([`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md))
+
+- **[SH4DER-PVR](https://github.com/JiltedValkyrie/SH4DER-PVR)**: Copyright (c) 2026 Jilted Valkyrie (**NOT MIT**; governed by its own `LICENSE`; may not be sold standalone as shading/effect source, library, plugin, or package).
+- **[KOSMOS Maths (`kosmaths`)](https://github.com/JiltedValkyrie/kosmaths)**: MIT License, Copyright (c) 2026 Jilted Valkyrie (a separate bridge repository to SH4ZAM; not owned by, maintained by, endorsed by, or affiliated with Falco Girgis or the SH4ZAM project).
+- **[SH4ZAM](https://github.com/gyrovorbis/sh4zam)**: MIT License, Copyright (c) 2025, 2026 Falco Girgis and SH4ZAM Contributors.
+- **[KallistiOS](https://github.com/KallistiOS/KallistiOS)**: Linked Dreamcast SDK under its own license.

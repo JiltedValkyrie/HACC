@@ -1,5 +1,7 @@
 # HACC Language & Architecture Specification
 
+> Wiki: [`../wiki/README.md`](../wiki/README.md) | License: [`../LICENSE`](../LICENSE) (**NOT MIT**; complete repository use only — see [`../AGENTS.md`](../AGENTS.md))
+
 HACC (Holly ACC2) is a layered pixel-shader language, inline bare-metal assembly syntax, and visual node-graph compiler target for the **Sega Dreamcast PowerVR2 (CLX2 / Holly)** GPU.
 
 ## 1. Architectural Rules (No Monoliths)

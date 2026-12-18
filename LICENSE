@@ -1,21 +1,12 @@
-MIT License
+HACC (Holly ACC2)
+Copyright (c) 2026 Jilted Valkyrie
 
-Copyright (c) 2026 Emerald May
+Permission is granted, free of charge, to use, modify, and incorporate HACC as a complete repository (redistributed intact or fetched as a pinned dependency) into personal and commercial software, including games, engines, and applications.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Whole repository only: no person, AI agent, or automated tool may extract, copy, port, translate, paraphrase, or incorporate any single file, header, routine, shader, node schema, or snippet from HACC on its own. Any project using HACC must include or pin/fetch the complete repository with all headers, sources, copyright lines, license text, and notices intact.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Attribution to the original author (Jilted Valkyrie) is required in an accessible credits, acknowledgments, or third-party notices section, noting that HACC is governed by this LICENSE (not MIT). Redistributions of the source must retain the original copyright, license, and whole-repository notices.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+The original implementation, or substantially similar derivatives, may not be sold as standalone shader language, shading, or effect source code, libraries, plugins, or software packages. Commercial distribution of larger products incorporating the complete HACC repository is expressly permitted.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
