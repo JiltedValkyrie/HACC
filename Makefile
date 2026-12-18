@@ -31,6 +31,7 @@ PROBE01_ELF  = $(OUT_DIR)/probe01_alu_proof.elf
 PROBE02_ELF  = $(OUT_DIR)/probe02_shader_doors.elf
 PROBE03_ELF  = $(OUT_DIR)/probe03_shader_vm.elf
 PROBE04_ELF  = $(OUT_DIR)/probe04_alu_extended.elf
+PROBE05_ELF  = $(OUT_DIR)/probe05_impulse_engine.elf
 HOST_TEST    = $(OUT_DIR)/test_hacc_asm
 
 .PHONY: all demo fight tatooine probes deps check-deps test-host clean
@@ -53,7 +54,7 @@ fight: $(FIGHT_ELF)
 
 tatooine: $(TATOOINE_ELF)
 
-probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF)
+probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF) $(PROBE05_ELF)
 
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
@@ -81,6 +82,9 @@ $(PROBE03_ELF): probes/03_shader_vm/main.c | $(OUT_DIR) check-deps
 
 $(PROBE04_ELF): probes/04_alu_extended/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/04_alu_extended/main.c $(LIBS) -o $@
+
+$(PROBE05_ELF): probes/05_impulse_engine/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) probes/05_impulse_engine/main.c $(LIBS) -o $@
 
 test-host: tests/test_hacc_asm.c $(HACC_HDRS) | $(OUT_DIR)
 	$(HOST_CC) -O2 -Wall -Wextra -Iinclude tests/test_hacc_asm.c -o $(HOST_TEST)

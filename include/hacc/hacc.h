@@ -18,6 +18,7 @@
 #include "core/sq.h"
 #include "core/asm.h"
 #include "core/pass.h"
+#include "core/impulse.h"
 
 #include "math/blend_alu.h"
 #include "math/compare.h"

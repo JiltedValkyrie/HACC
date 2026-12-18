@@ -149,9 +149,24 @@ int main(void) {
         }
     }
 
+    /* Test 9: Impulse Engine address, modulo, PVR-021 rows, cheap shadow, vreg4, modvol */
+    if (hacc_impulse_rtt_addr(0xa4100000u, 0xa4000000u) != 0x01100000u ||
+        hacc_impulse_rtt_modulo_565(32u) != 8u ||
+        hacc_impulse_rtt_modulo_565(64u) != 16u ||
+        hacc_impulse_tile_rows_pvr021(32u) != 2u ||
+        hacc_impulse_tile_rows_pvr021(64u) != 3u ||
+        hacc_impulse_cheap_shadow_reg(true, 0x80u) != 0x180u ||
+        hacc_impulse_cheap_shadow_reg(false, 0x80u) != 0x080u ||
+        hacc_impulse_eval_vreg4_u8(200u, 128u, 180u, 60u) != 220u ||
+        hacc_impulse_modvol_select_u8(0x30u, 0xd0u, 0) != 0x30u ||
+        hacc_impulse_modvol_select_u8(0x30u, 0xd0u, 1) != 0xd0u) {
+        printf("FAIL impulse engine helpers\n");
+        errs++;
+    }
+
     if (errs != 0u) {
         return 1;
     }
-    printf("test_hacc_asm: ALL 8 SUITES PASS\n");
+    printf("test_hacc_asm: ALL 9 SUITES PASS\n");
     return 0;
 }
