@@ -283,6 +283,63 @@ static inline bool hacc_impulse_kick_rtt(hacc_impulse_t *imp,
     return ok;
 }
 
+/*
+ * The registers one render reads: where its tile matrix and parameters are, where it writes,
+ * its clip, its background plane and its pixel format. Saving them before a render that is
+ * not KallistiOS's own and loading them back afterwards leaves KallistiOS's set-up as it was.
+ */
+typedef struct hacc_impulse_kick_regs {
+    uint32_t tile_matrix;
+    uint32_t param_base;
+    uint32_t render_addr;
+    uint32_t render_addr2;
+    uint32_t render_mod;
+    uint32_t pclip_x;
+    uint32_t pclip_y;
+    uint32_t fb_cfg2;
+    uint32_t bg_cfg;
+    uint32_t bg_z;
+} hacc_impulse_kick_regs_t;
+
+/* Read the render registers into r. Safe in an interrupt handler. */
+static inline void hacc_impulse_regs_save(hacc_impulse_kick_regs_t *r) {
+    r->tile_matrix = PVR_GET(PVR_ISP_TILEMAT_ADDR);
+    r->param_base = PVR_GET(PVR_ISP_VERTBUF_ADDR);
+    r->render_addr = PVR_GET(PVR_RENDER_ADDR);
+    r->render_addr2 = PVR_GET(PVR_RENDER_ADDR_2);
+    r->render_mod = PVR_GET(PVR_RENDER_MODULO);
+    r->pclip_x = PVR_GET(PVR_PCLIP_X);
+    r->pclip_y = PVR_GET(PVR_PCLIP_Y);
+    r->fb_cfg2 = PVR_GET(PVR_FB_CFG_2);
+    r->bg_cfg = PVR_GET(PVR_BGPLANE_CFG);
+    r->bg_z = PVR_GET(PVR_BGPLANE_Z);
+}
+
+/* Write the render registers from r without starting a render. Safe in an interrupt handler. */
+static inline void hacc_impulse_regs_load(const hacc_impulse_kick_regs_t *r) {
+    PVR_SET(PVR_ISP_TILEMAT_ADDR, r->tile_matrix);
+    PVR_SET(PVR_ISP_VERTBUF_ADDR, r->param_base);
+    PVR_SET(PVR_RENDER_ADDR, r->render_addr);
+    PVR_SET(PVR_RENDER_ADDR_2, r->render_addr2);
+    PVR_SET(PVR_RENDER_MODULO, r->render_mod);
+    PVR_SET(PVR_PCLIP_X, r->pclip_x);
+    PVR_SET(PVR_PCLIP_Y, r->pclip_y);
+    PVR_SET(PVR_FB_CFG_2, r->fb_cfg2);
+    PVR_SET(PVR_BGPLANE_CFG, r->bg_cfg);
+    PVR_SET(PVR_BGPLANE_Z, r->bg_z);
+}
+
+/*
+ * Start a render from parameters already in video memory and return at once: no wait and no
+ * change of interrupt handler. The caller learns of the end through the render-done event
+ * and must not start another render, or let KallistiOS start one, before it. Safe in an
+ * interrupt handler.
+ */
+static inline void hacc_impulse_kick_async(const hacc_impulse_kick_regs_t *r) {
+    hacc_impulse_regs_load(r);
+    PVR_SET(PVR_ISP_START, PVR_ISP_START_GO);
+}
+
 /* End bare-metal micro-kick mode: restore saved PVR registers and IRQ hooks. */
 static inline void hacc_impulse_end(hacc_impulse_t *imp) {
     if (!imp->active) {

@@ -179,3 +179,60 @@ if the extra CPU time costs it frames, B is the one that gives the full overlap 
 
 Today's blocking calls stay for demos. The edge fix and the edge feather from the
 `bloom_wide.h` work go into both modes.
+
+## 7. The retained bloom as built, and why it is safe
+
+The code is `include/hacc/effects/post/bloom_retained.h`; probe 17 (`probes/17_bloom_retained/`)
+measures it. The passes are sent once at load time through the tile accelerator into a private
+block of about 29 KB, whose parameter base sits on a 1 MB boundary. Each frame they are replayed
+from the render-done event of the screen render, and only the disc vertices are rewritten, by
+store queue. Three things make this safe; each is read from KallistiOS's source
+(`kernel/arch/dreamcast/hardware/pvr/`).
+
+### KallistiOS cannot start a render while the replay runs
+
+- `pvr_render_lists` (`pvr_irq.c`) starts a render only when `render_busy` is 0.
+  `render_busy` goes to 0 only in KallistiOS's handler for `ASIC_EVT_PVR_RENDERDONE_TSP`.
+- The replay handler sits above that handler and passes the event on only after the last pass.
+  Until then `render_busy` stays 1, so neither the vertical blank nor a list-done event can
+  start render N+1.
+- `render_completed` is also set only when KallistiOS sees the event. So the flip to frame N
+  and the start of render N+1 move to the first vertical blank after the replay ends. When the
+  render ends more than about 3 ms before a vertical blank, this costs nothing. Otherwise the
+  frame slips by one vertical blank.
+- The private block is outside both of KallistiOS's buffer sets. The tile accelerator keeps
+  filling KallistiOS's other set during the replay, because the replay uses only the renderer's
+  registers.
+- At load time the tile accelerator is pointed at the private block, in the band engine's
+  register order. After the list is in, `pvr_sync_reg_buffer` loads KallistiOS's registers
+  back. KallistiOS is idle at that moment, and its list-done handler is swapped out for the
+  capture, so its list count is not touched.
+
+### The held event always goes back
+
+| Path | What releases the event |
+|---|---|
+| Every pass ends in time | The last pass's render-done, after the registers are loaded back |
+| A pass ends late, for example while interrupts were held off | Nothing: the pass ended, so the chain goes on; lateness alone is not a fault |
+| A pass never ends, or its interrupt is lost | The vertical blank watchdog, when the pass has run over 3 ms and the chip shows no pending render-done (at most one field, 16.7 ms, after the limit): reset of the renderer, fault, bloom off |
+| The program stops during a replay | `hacc_bloomret_stop` waits up to 50 ms, by which time the watchdog has released it; if not, it resets the renderer, loads the registers back and passes the event on |
+
+A fault prints one line in the probe and keeps the bloom off for the rest of the run. A
+render-done that arrives within 1 ms of a watchdog reset is dropped, so a late pass cannot cause an
+extra flip.
+
+### The game's screen set-up does not change the replay
+
+The replay uses its own tile matrices: 3 x 2 tiles for each pass, with translucent bins of 32
+words in the private block. None of it depends on KallistiOS's screen size, bin sizes or
+overflow count. The same block works under 640 x 480 and 320 x 240, and under bins of 32 with 6
+overflow blocks. The screen render's tile matrix, parameter base, target, clip, modulo,
+background and pixel format are saved when its render-done arrives and loaded back before the
+event is passed on.
+
+### What is checked at load rather than assumed
+
+Each disc slot is captured with its own marker colour on each corner. The loader finds every
+marker in the captured parameters. It accepts the capture only when every slot shows one header
+and four 16-byte vertices with the expected corner positions, all slots the same size and one
+after another. Anything else leaves the bloom off.
