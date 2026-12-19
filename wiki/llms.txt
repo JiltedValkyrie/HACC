@@ -14,6 +14,8 @@
 - [Recommended settings](recommended-settings.md): Render-target sizes and settings that are known to work, and the chip pitfalls to stay clear of
 - [Surface materials](pbr-materials.md): How to give a mesh a lit material drawn as layers over its own triangles: texture baking, the material routines, light words, the draw order and the rules the chip sets
 - [Twin sun bloom guide](twin-sun-bloom-guide.md): Walk-through of the 640 x 480 bloom demo: its passes, its settings, its pitfalls and its asset credit
+- [Retained bloom](retained-bloom.md): How to add the bloom that keeps the CPU and GPU overlap to a KallistiOS game: load-time set-up, per-frame calls, the render-done hook, video memory and pitfalls
+- [Moving to the current bloom](bloom-migration.md): Header moves since the early layout and what to change in the includes
 - [Benchmarks](benchmarks.md): Timings and arithmetic checks recorded from the demos and probes on a retail console
 - [Screenshots](screenshots.md): Pictures captured from the demos
 - [Licence and credit](license-and-credit.md): The MIT licence, the credit line, and the terms of each dependency
