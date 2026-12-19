@@ -559,6 +559,135 @@ static bool run_mode(probe_mode_t mode) {
     return sh4der_pvrx_wait_idle() == 0;
 }
 
+/* ---- the full 52-disc comparison ---- */
+
+#define FULL_COLUMNS        13u
+#define FULL_X_FIRST        4.0f
+#define FULL_X_STEP         7.0f
+#define FULL_Y_FIRST        8.0f
+#define FULL_Y_STEP         16.0f
+#define FULL_RADIUS         3.0f
+#define FULL_TEXELS         (BLOOM_TEX_W * BLOOM_TEX_H)
+
+static uint16_t full_ret0[FULL_TEXELS] __attribute__((aligned(32)));
+static uint16_t full_ret4[FULL_TEXELS] __attribute__((aligned(32)));
+static uint16_t full_blk0[FULL_TEXELS] __attribute__((aligned(32)));
+static uint16_t full_blk4[FULL_TEXELS] __attribute__((aligned(32)));
+
+/* All 52 slots on a 13 x 4 grid over pass 0, each disc apart from the others. */
+static void fill_full_discs(void) {
+    uint32_t s;
+
+    for (s = 0u; s < HACC_BLOOMRET_DISC_SLOTS; s++) {
+        discs[s].x = FULL_X_FIRST + (float)(s % FULL_COLUMNS) * FULL_X_STEP;
+        discs[s].y = FULL_Y_FIRST + (float)(s / FULL_COLUMNS) * FULL_Y_STEP;
+        discs[s].radius = FULL_RADIUS;
+        discs[s].argb = DISC_ARGB;
+    }
+}
+
+/* Copy bloom targets 0 and the last out of video memory. */
+static void read_targets(uint16_t *t0, uint16_t *t_last) {
+    shz_memcpy4(t0, (const void *)bloom_tex[0], BLOOM_TEX_BYTES);
+    shz_memcpy4(t_last, (const void *)bloom_tex[BLOOM_PASSES - 1u], BLOOM_TEX_BYTES);
+}
+
+/* Largest difference of one RGB565 channel between two texels. */
+static uint32_t texel_diff(uint16_t a, uint16_t b) {
+    const int32_t dr = (int32_t)(a >> 11) - (int32_t)(b >> 11);
+    const int32_t dg = (int32_t)((a >> 5) & 0x3fu) - (int32_t)((b >> 5) & 0x3fu);
+    const int32_t db = (int32_t)(a & 0x1fu) - (int32_t)(b & 0x1fu);
+    uint32_t m = (uint32_t)(dr < 0 ? -dr : dr);
+
+    if ((uint32_t)(dg < 0 ? -dg : dg) > m) {
+        m = (uint32_t)(dg < 0 ? -dg : dg);
+    }
+    if ((uint32_t)(db < 0 ? -db : db) > m) {
+        m = (uint32_t)(db < 0 ? -db : db);
+    }
+    return m;
+}
+
+/* Count the texels of pass p's picture that differ, and the largest difference. */
+static uint32_t compare_pass(const uint16_t *a, const uint16_t *b, uint32_t p, uint32_t *max) {
+    uint32_t n = 0u;
+    uint32_t x;
+    uint32_t y;
+
+    *max = 0u;
+    for (y = 0u; y < pass_h[p]; y++) {
+        for (x = 0u; x < pass_w[p]; x++) {
+            const uint32_t d = texel_diff(a[y * BLOOM_TEX_W + x], b[y * BLOOM_TEX_W + x]);
+
+            if (d != 0u) {
+                n++;
+            }
+            if (d > *max) {
+                *max = d;
+            }
+        }
+    }
+    return n;
+}
+
+/* One more screen frame so the shot shows this bloom, then the shot. */
+static void full_shot(const char *name) {
+    send_frame(true);
+    sh4der_pvrx_wait_idle();
+    vid_waitvbl();
+    sh4der_netshot(name);
+}
+
+/* The 52 discs through the retained replay. False when the bloom is off. */
+static bool full_retained(void) {
+    if (!bloom.enabled) {
+        printf("FULL52 FAIL bloom off (faults=%lu)\n",
+               (unsigned long)hacc_bloomret_faults(&bloom));
+        return false;
+    }
+    sh4der_pvrx_wait_idle();
+    hacc_bloomret_set_discs(&bloom, discs, HACC_BLOOMRET_DISC_SLOTS);
+    send_frame(true);
+    sh4der_pvrx_wait_idle();
+    read_targets(full_ret0, full_ret4);
+    full_shot("full-retained");
+    return true;
+}
+
+/* The same 52 discs as normal render-to-texture scenes. */
+static void full_blocking(void) {
+    uint32_t p;
+
+    hacc_bloomret_set_enabled(&bloom, false);
+    send_frame(true);
+    sh4der_pvrx_wait_idle();
+    for (p = 0u; p < BLOOM_PASSES; p++) {
+        blocking_pass(p, HACC_BLOOMRET_DISC_SLOTS);
+    }
+    sh4der_pvrx_wait_idle();
+    read_targets(full_blk0, full_blk4);
+    full_shot("full-blocking");
+}
+
+/* Render the 52-disc frame both ways and compare the first and the last bloom target. */
+static void full_check(void) {
+    uint32_t max0;
+    uint32_t max4;
+    uint32_t n0;
+    uint32_t n4;
+
+    fill_full_discs();
+    if (!full_retained()) {
+        return;
+    }
+    full_blocking();
+    n0 = compare_pass(full_ret0, full_blk0, 0u, &max0);
+    n4 = compare_pass(full_ret4, full_blk4, BLOOM_PASSES - 1u, &max4);
+    printf("FULL52 pass0 differ=%lu max=%lu, final differ=%lu max=%lu %s\n",
+           (unsigned long)n0, (unsigned long)max0, (unsigned long)n4, (unsigned long)max4,
+           (n0 == 0u && n4 == 0u) ? "PASS" : "FAIL");
+}
+
 /* ---- set-up ---- */
 
 /* Render CAL_QUADS quads alone and set the quad count that gives about GPU_TARGET_US. */
@@ -690,6 +819,7 @@ static void run_all_modes(bool retained) {
             return;
         }
         if (m == (uint32_t)MODE_RETAINED) {
+            full_check();
             hacc_bloomret_set_enabled(&bloom, false);
         }
     }
