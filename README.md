@@ -1,124 +1,207 @@
 # HACC (Holly ACC2)
 
-Custom 2-register pixel shader language, inline bare-metal `HACC-ASM`, UE5-style node-graph compiler target for **KOSMOS Designer**, reusable shader library, and real-hardware verification suite for the **Sega Dreamcast PowerVR2 (CLX2 / Holly)** GPU.
+HACC is a C header library that makes the **Sega Dreamcast** graphics chip do per-pixel arithmetic, the kind of work a pixel shader does on newer hardware. It comes with demos, hardware test programs and a host test.
 
-HACC turns Holly's pixel blender into a programmable 2-register ALU (`R0` + `ACC2`) with scalar alpha lanes (`R0.a`/`ACC2.a`), single-layer `oargb` FMA, `PAL8BPP` LUT banks, signed `YUV422` matrix decode, trig bump lighting, 128-entry fog ramps, and mip-bias blur — all executing directly inside GPU tile memory at **locked 60 FPS** with **parallel SH-4 + PVR2 execution**.
+The Dreamcast's graphics chip is the PowerVR2 (also called CLX2 or Holly; this page calls it the PVR). It has no programmable shaders. It does have a blender that combines each new polygon layer with what is already in the tile it is drawing, and it has two places to keep that running result: the main accumulation buffer and a second one, which the hardware calls `ACC2`. HACC treats those two buffers as two registers, `%r0` and `%r1`, and each blended layer as one instruction: load, multiply, add, subtract, invert. Stacking layers builds a small program that runs for every pixel, inside the chip, with no per-pixel work on the CPU.
 
-## 20-Second Locked 60 FPS Anime Fight (`SH-4` + `PVR2` Parallel Overlap)
+**HACC is NOT MIT.** It may only be used as a whole repository. Read [License, usage and protections](#license-usage--protections) before you use any of it.
 
-Measured on retail Dreamcast hardware (`Holly 2.42`, `ta_errs = 0 0 0 0 0 0`, [examples/anime_fight_60fps/main.c](examples/anime_fight_60fps/main.c)):
-- **Pass 0 (`96 x 64` Volumetric Cloud Shader RTT)**: Sun-marched 2-octave FBM noise + Beer-Lambert self-shadowing (`ACC2`) in `1.56 ms` GPU (`0.05 ms` CPU).
-- **Pass 1 (`192 x 144` 3D Cel-Shaded Arena)**: Articulated 3D fighters, 3-band anime cel lighting, depth-tested mid-air volumetric clouds, aura flames, sparks, shockwaves (`1.66 ms` GPU).
-- **Pass 2 (`192 x 144` Cel-Ink + Aura Bloom RTT)**: 2-tap diagonal edge-extract black anime ink outlines (`ACC2`) + bright-pass bloom + 2-frame impact negative flash (`5.90 ms` GPU).
-- **Pass 3 (`640 x 480` Present) // SH-4 Parallel Overlap**: Single opaque quad upscale + bold BIOS-font HUD (`6.17 ms` GPU) — while Holly rasterizes Pass 3, SH-4 simulates the next frame's kinematics & 3D projection (`1.57 ms` SH-4 compute **100% hidden inside PVR2 Pass 3**).
+## What is in the repository
 
-| Metric | Measured (`Holly 2.42` Console) |
+| Part | What it is |
 | --- | --- |
-| Total PVR2 GPU (`Cloud + Scene + Cel-Ink + Present`) | `15.29 ms` (`1557 + 1664 + 5901 + 6169 us`) |
-| SH-4 Parallel Sim (`100%` overlapped in Pass 3) | `1.57 ms` (`4.63 ms` GPU margin left after sim) |
-| SH-4 TA Submit Total | `0.49 ms` |
-| Live 20s Run (`1200` frames) | `59.9 FPS` (`20,013 ms`, NTSC `59.94 Hz` lock) |
+| Header library ([`include/hacc/`](include/hacc/hacc.h)) | The register operations, ready-made effects (ink outlines, bloom, neon edges, a thermal look, volumetric clouds, cartoon colour bands), and an on-screen performance display |
+| Assembly text ([`include/hacc/core/asm_text.h`](include/hacc/core/asm_text.h)) | `hacc_asm(...)` reads a program written as text, such as `"mul.r0 %r0, %1;"`, once at load time and builds the instruction list that is drawn each frame |
+| Demos ([`examples/`](examples/)) | Four Dreamcast programs: a four-mode shader showcase, an anime fight, a flying angel scene with clouds, and a 640 x 480 desert scene with bloom |
+| Hardware probes ([`probes/`](probes/)) | Five Dreamcast programs that draw test patterns, read the picture back and print what the chip really computed |
+| Host test ([`tests/test_hacc_asm.c`](tests/test_hacc_asm.c)) | Runs on a PC. It checks the CPU reference model of the chip's arithmetic, the lookup tables, the assembly text parser and the performance display |
+| Sample shader files ([`docs/language/examples/`](docs/language/examples/)) | Three `.hacc` files that show a planned shader language. Nothing compiles them yet; the C headers are the code that runs |
+| Node catalogue ([`tools/hacc_nodes.json`](tools/hacc_nodes.json)) | 26 node descriptions (inputs, outputs, registers used, layer count) for a visual graph editor, KOSMOS Designer. This repository holds the catalogue and a cost estimator, not a graph compiler |
 
-| Act 1: Power Up & Clash | Act 2: Volumetric Cloud Dogfight |
-| :---: | :---: |
-| ![Act 1 Clash](docs/media/hacc-fight-clash.png) | ![Act 2 Volumetric Cloud Fight](docs/media/hacc-fight-clouds.png) |
+Besides the two on-chip registers, HACC can keep intermediate pictures in up to four off-screen textures (`%r2` to `%r5`, the virtual registers in [`include/hacc/core/impulse.h`](include/hacc/core/impulse.h)). It also uses these chip features as arithmetic: the offset colour for a multiply-add in one layer, 256-entry palettes as lookup tables (divide, square root, tone curve), YUV textures for a signed 3 x 3 matrix, bump-map textures for a sine and cosine lighting term, the fog table as a 128-entry curve, and mipmap bias as a blur. [`docs/HACC_SPEC.md`](docs/HACC_SPEC.md) lists every operation.
 
-| Act 4: Mega Face Punch (`ACC2` Bloom + Cel-Ink) | Act 5: Cloud-Smash Knockback |
-| :---: | :---: |
-| ![Act 4 Mega Face Punch](docs/media/hacc-fight-punch.png) | ![Act 5 Cloud-Smash Finish](docs/media/hacc-fight-knockback.png) |
+## Quick start
 
-## Multi-Shader Benchmark (`Holly 2.42`, `224 x 168` RTT -> `640 x 480`)
+### Run the host test
 
-| Mode (`640 x 480` output) | SH-4 CPU Total | SH-4 Shader Pass Only | PVR2 GPU Total | Live Console FPS (`300` frames) |
-| --- | --- | --- | --- | --- |
-| `1/4 RAW 3D SCENE` | `0.91 ms` | `0.000 ms` | `6.60 ms` | `60.1 FPS` (`4,989 ms`) |
-| `2/4 PVR2 NEON EDGE` | `0.79 ms` | `0.035 ms` | `11.40 ms` | `60.0 FPS` (`4,998 ms`) |
-| `3/4 PVR2 COMIC INK` | `0.79 ms` | `0.037 ms` | `12.24 ms` | `60.0 FPS` (`4,998 ms`) |
-| `4/4 PVR2 THERMAL + BLOOM` | `0.79 ms` | `0.032 ms` | `9.87 ms` | `60.0 FPS` (`4,999 ms`) |
-
-| Raw 3D Scene (60 FPS) | PVR2 Neon Edge Shader (`ACC2`, 60 FPS) |
-| :---: | :---: |
-| ![Raw 3D Scene 60 FPS](docs/media/raw-60.png) | ![PVR2 Neon Edge 60 FPS](docs/media/neon-60.png) |
-
-| PVR2 Comic Ink Shader (`ACC2 * R0`, 60 FPS) | PVR2 Thermal + Bloom (`COLOR_CLAMP + R1`, 60 FPS) |
-| :---: | :---: |
-| ![PVR2 Comic Ink 60 FPS](docs/media/comic-60.png) | ![PVR2 Thermal Bloom 60 FPS](docs/media/thermal-60.png) |
-
-## Extended Holly ALU Verification (`probes/04_alu_extended/main.c`)
-
-Verified on retail `Holly 2.42` (`ta_errs = 0 0 0 0 0 0`, clean exit):
-
-| Probe | Hardware Mechanism | Verified Output (`Holly 2.42`) |
-| --- | --- | --- |
-| `E1 PAL_DIV` | `PAL8BPP` reciprocal bank + `mul` (2 layers) | `err=0` over `1024` px (`a=100, b=93 -> 68`) |
-| `E2 PAL_4BANK` | 4 simultaneous `256`-entry `ARGB8888` LUT banks (`sqrt`, `pow2`, `ACES`, `cel4`) | `err=0` over `1024` px (`samples=183,86,160,170`) |
-| `E3 OARGB_FMA` | Single-layer `clamp(tex * argb + oargb)` via 32B `SQ` | `err=0` over `1024` px (`px0_r=64`, `px31_r=191`) |
-| `E4 ALPHA_LANE` | `R0.a` scalar mask driving `DESTALPHA` + `INVDESTALPHA` lerp | `err=0` (`r@x0=136`, `r@x16=198`, `r@x31=255`) |
-| `E5 YUV_SIGNED` | `PVR_TXRFMT_YUV422` signed `U/V` (`-128..+127`) 3x3 matrix decode | Offset-128 `UYVY` exact (`808080`, `07dc00`) |
-| `E6 BUMP_LIGHT` | `K1 + K2*sin(S) + K3*cos(S)*cos(R - Q)` (`FILTER_NONE`) | `x=0,8,16,24,31 -> 48 164 48 0 27` |
-| `E7 FOG_RAMP` | 128-entry hardware piecewise fog LUT (`PVR_FOG_TABLE`) | `z=near..far R -> 233 79 14 0` |
-| `E8 MIP_BIAS` | Pre-blurred mip chain + `mipmap_bias` (`0.25` vs `3.75`) | `sharp=0000ff`, `blur=ff0000` |
-
-## Shader Language, Inline HACC-ASM & KOSMOS Designer Nodes
-
-HACC separates bare-metal GPU primitives, composable Material Functions, and node-graph metadata cleanly across four layers (`include/hacc/hacc.h`):
-
-- **Visual Graph & Material Functions (`tools/hacc_nodes.json`, `include/hacc/graph/node_meta.h`)**: 26-node UE5-style catalog for **KOSMOS Designer** covering `core` IO, `math` ALU nodes, `effects` Material Functions (`CelInk`, `VolumetricCloud`, `BrightPassBloom`, `NeonEdge`, `ThermalRemap`), and `CustomHaccAsm` inline assembly nodes with pin types, register allocations, layer counts, and RTT spill tracking.
-- **GLSL-Style `.hacc` + Inline `hacc_asm(...)` (`docs/language/examples/`, `include/hacc/core/asm_text.h`)**: Sample surface-expression `.hacc` sources (`cel_ink.hacc`, `vol_cloud.hacc`, `custom_inline_asm.hacc`), and in C the CUDA PTX-style `hacc_asm(text, &prog, inputs...)`, which reads assembly text once at load time and builds a `hacc_asm_insn_t` program for Holly TSP / `SQ` packets, so no text is parsed in the frame loop.
-
-## Repository Layout
-
-- [`include/hacc/hacc.h`](include/hacc/hacc.h): Umbrella header that pulls in all modules.
-- [`include/hacc/core/`](include/hacc/core/types.h): [`types.h`](include/hacc/core/types.h), [`sq.h`](include/hacc/core/sq.h), [`asm.h`](include/hacc/core/asm.h), [`pass.h`](include/hacc/core/pass.h) — register file, 32-byte `SQ` emitters, HACC-ASM opcodes & interpreter, RTT tilecut pass guards.
-- [`include/hacc/math/`](include/hacc/math/blend_alu.h): [`blend_alu.h`](include/hacc/math/blend_alu.h), [`compare.h`](include/hacc/math/compare.h), [`sample.h`](include/hacc/math/sample.h), [`lut_pal.h`](include/hacc/math/lut_pal.h), [`yuv_signed.h`](include/hacc/math/yuv_signed.h), [`trig_bump.h`](include/hacc/math/trig_bump.h), [`fog_ramp.h`](include/hacc/math/fog_ramp.h), [`mip_blur.h`](include/hacc/math/mip_blur.h).
-- [`include/hacc/effects/`](include/hacc/effects/): `post/` (cel_ink, bloom_wide, neon_edge, thermal), `volume/` (vol_cloud), `material/` (cel_shade, cel_outline).
-- [`include/hacc/graph/node_meta.h`](include/hacc/graph/node_meta.h) & [`tools/hacc_nodes.json`](tools/hacc_nodes.json): KOSMOS Designer node schemas and TSP budget metadata.
-- [`include/hacc/effects/`](include/hacc/effects/) is the C code that runs. [`docs/language/examples/`](docs/language/examples/) holds sample `.hacc` files written in the shader language; nothing compiles them yet: [`cel_ink.hacc`](docs/language/examples/post/cel_ink.hacc), [`vol_cloud.hacc`](docs/language/examples/volume/vol_cloud.hacc), [`custom_inline_asm.hacc`](docs/language/examples/asm/custom_inline_asm.hacc).
-- [`examples/anime_fight_60fps/main.c`](examples/anime_fight_60fps/main.c) & [`examples/shader_demo_60fps/main.c`](examples/shader_demo_60fps/main.c): Locked 60 FPS Dreamcast demos.
-- [`probes/`](probes/04_alu_extended/main.c): Retail hardware probes `01_alu_proof`, `02_shader_doors`, `03_shader_vm`, `04_alu_extended`.
-- [`tests/test_hacc_asm.c`](tests/test_hacc_asm.c): Portable host reference & HACC-ASM test suite.
-- [`docs/HACC_SPEC.md`](docs/HACC_SPEC.md) & [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Language specification, ISA semantics, arithmetic laws, and silicon errata guardrails.
-
-## Documentation & Wiki
-
-| Page | Covers |
-| --- | --- |
-| [Wiki Home](wiki/README.md) | Main index and AI tool map ([`wiki/llms.txt`](wiki/llms.txt)) |
-| [Setup](wiki/setup.md) | Host tests (`make test-host`), pinned demo deps (`make deps`), `dc-tool-ip` usage |
-| [Screenshots](wiki/screenshots.md) | Retail Dreamcast (`Holly 2.42`) frame captures across modes and anime fight acts |
-| [Documentation](wiki/documentation.md) | 4-layer headers (`include/hacc/`), inline `hacc_asm(...)`, KOSMOS Designer nodes |
-| [Recommended Settings](wiki/recommended-settings.md) | Proven RTT targets, `PVR-021`/`PVR-227` guardrails, SH-4 + PVR2 overlap, `kosmaths` pairing |
-| [Benchmarks](wiki/benchmarks.md) | Measured `Holly 2.42` console timings, 60 FPS lock runs, `E1..E8` ALU checks |
-| [License & Credit](wiki/license-and-credit.md) | Whole-repository rule, no single-file use, attribution text, dependency terms |
-
-## Building & Testing
-
-Run portable host unit tests with zero external dependencies (requires `gcc` or `clang`):
+You need `gcc` and `python3` on your PATH. No Dreamcast tools are needed.
 
 ```sh
 make test-host
 ```
 
-Build all Dreamcast demos and hardware probes (requires [KallistiOS](https://github.com/KallistiOS/KallistiOS) `environ.sh` sourced). Fetch the pinned `SH4DER-PVR` (`a2059d3`), `kosmaths` (`e119f73`), and `sh4zam` (`60eda9e`) build dependencies on demand with `make deps`:
+This first runs [`tools/check_forbidden_calls.py`](tools/check_forbidden_calls.py), which fails if library, demo or test code calls `memcpy`, `memmove`, `memset`, `pvr_prim` or a `<math.h>` function. It then builds and runs the test, which ends with:
+
+```
+test_hacc_asm: ALL 11 SUITES PASS
+```
+
+### Build the Dreamcast programs
+
+You need [KallistiOS](https://github.com/KallistiOS/KallistiOS) and its `sh-elf` compiler. On Windows the build runs in the MSYS2 MINGW64 shell. Set up the shell, then fetch the libraries and build:
 
 ```sh
+source /path/to/KallistiOS/environ.sh
+export KOS_CC_BASE=/path/to/toolchains/dc/sh-elf
+export PATH=/mingw64/bin:$KOS_CC_BASE/bin:$PATH
+
 make deps
-make
+make demo fight heavenly probes
 ```
 
-To point at an existing local checkout instead of fetching into `third_party/`:
+`make deps` runs [`tools/fetch_deps.sh`](tools/fetch_deps.sh). It fetches SH4DER-PVR at commit `a2059d3` into `third_party/`, together with the KOSMOS Maths (`e119f73`) and SH4ZAM (`60eda9e`) commits that SH4DER-PVR pins, and builds them. To use a checkout you already have and have built, skip `make deps` and pass its folder:
 
 ```sh
-make SH4DER_PVR_DIR=/path/to/sh4der-pvr
+make demo fight heavenly probes SH4DER_PVR_DIR=/path/to/sh4der-pvr
 ```
 
-Targeted builds (`make demo`, `make fight`, `make probes`) output ELFs into `build/`:
-- `hacc_demo_60fps.elf`
-- `hacc_anime_fight_60fps.elf`
-- `probe01_alu_proof.elf`
-- `probe02_shader_doors.elf`
-- `probe03_shader_vm.elf`
-- `probe04_alu_extended.elf`
+Every program is written to `build/`:
+
+| Make target | File in `build/` | Source |
+| --- | --- | --- |
+| `demo` | `hacc_demo_60fps.elf` | [`examples/shader_demo_60fps/`](examples/shader_demo_60fps/main.c) |
+| `fight` | `hacc_anime_fight_60fps.elf` | [`examples/anime_fight_60fps/`](examples/anime_fight_60fps/main.c) |
+| `heavenly` | `hacc_heavenly_warrior_60fps.elf` | [`examples/heavenly_warrior_60fps/`](examples/heavenly_warrior_60fps/main.c) |
+| `tatooine` | `hacc_tatooine_640.elf` | [`examples/tatooine_bloom_640/`](examples/tatooine_bloom_640/main.c) |
+| `probes` | `probe01_alu_proof.elf`, `probe02_shader_doors.elf`, `probe03_shader_vm.elf`, `probe04_alu_extended.elf`, `probe05_impulse_engine.elf` | [`probes/`](probes/) |
+
+Plain `make` (the `all` target) builds all nine files. The desert scene (`tatooine`) needs more than the other eight:
+
+- Its models and textures are not part of this repository (see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)). They must be in `third_party/assets/3d/tatooine`.
+- [`tools/bake_tatooine.py`](tools/bake_tatooine.py) turns them into `build/tatooine_baked.h`. The script needs Python with `numpy`, `Pillow` and `pyfqmr`. Make runs it with `python3`; pass `PYTHON=...` to use another interpreter.
+
+Without those, build the other eight with `make demo fight heavenly probes` as shown above.
+
+The Makefile also has `demo-shot`, `fight-shot`, `heavenly-shot` and `tatooine-shot`. They build versions of the demos that save screenshots to the PC and quit. [Setup](wiki/setup.md) explains how to send a program to a console.
+
+## Writing a pixel program as text
+
+`hacc_asm` takes the program text, a program to fill, and the inputs the text refers to as `%1`, `%2` and so on. Call it once at load time, then draw the program every frame.
+
+```c
+#include "hacc/hacc.h"
+
+hacc_asm_prog_t prog;
+
+if (!hacc_asm("mov.r0    %r0, %1;"          /* r0 = texture A               */
+              "fma.r0    %r0, %1, %2, %3;"  /* r0 = A * gain + bias         */
+              "lut.pal8  %r1, %4, bank0;"   /* r1 = texture B through a LUT */
+              "mul.r0.r1 %0, %r0, %r1;",    /* output = r0 * r1             */
+              &prog,
+              HACC_ASM_IN_TEX(texA, PVR_TXRFMT_RGB565), HACC_ASM_IN_C(gain),
+              HACC_ASM_IN_O(bias), HACC_ASM_IN_TEX(texB, 0))) {
+    printf("%lu:%lu: %s\n", (unsigned long)prog.err.line,
+           (unsigned long)prog.err.col, prog.err.msg);
+}
+
+hacc_asm_exec_quad(prog.insn, prog.count, w, h);    /* every frame */
+```
+
+If the text has a mistake, `hacc_asm` returns `false` and `prog.err` holds the line, the column and a message. The mnemonics and the input macros are listed in [`docs/HACC_SPEC.md`](docs/HACC_SPEC.md), section 3.
+
+## How the code is laid out
+
+[`include/hacc/hacc.h`](include/hacc/hacc.h) includes every layer in this table except `hybrid/`.
+
+| Folder | Holds |
+| --- | --- |
+| [`include/hacc/core/`](include/hacc/core/types.h) | [`types.h`](include/hacc/core/types.h) (colours and register masks), [`sq.h`](include/hacc/core/sq.h) (sends rectangles to the chip through the SH-4 store queues, its fast path for 32-byte writes), [`asm.h`](include/hacc/core/asm.h) (the instruction list, a CPU reference for it and the code that draws it), [`asm_text.h`](include/hacc/core/asm_text.h) (the text parser), [`pass.h`](include/hacc/core/pass.h) (starts and ends a render to a texture), [`impulse.h`](include/hacc/core/impulse.h) (the virtual registers `%r2` to `%r5`) |
+| [`include/hacc/math/`](include/hacc/math/blend_alu.h) | One header for each kind of operation: [`blend_alu.h`](include/hacc/math/blend_alu.h), [`compare.h`](include/hacc/math/compare.h), [`sample.h`](include/hacc/math/sample.h), [`lut_pal.h`](include/hacc/math/lut_pal.h), [`yuv_signed.h`](include/hacc/math/yuv_signed.h), [`trig_bump.h`](include/hacc/math/trig_bump.h), [`fog_ramp.h`](include/hacc/math/fog_ramp.h), [`mip_blur.h`](include/hacc/math/mip_blur.h) |
+| [`include/hacc/effects/`](include/hacc/effects/) | Ready-made effects in three groups. `post/` works on a finished picture: [`cel_ink.h`](include/hacc/effects/post/cel_ink.h), [`bloom_wide.h`](include/hacc/effects/post/bloom_wide.h), [`neon_edge.h`](include/hacc/effects/post/neon_edge.h), [`thermal.h`](include/hacc/effects/post/thermal.h). `volume/` is the clouds: [`vol_cloud.h`](include/hacc/effects/volume/vol_cloud.h). `material/` is the cartoon look: [`cel_shade.h`](include/hacc/effects/material/cel_shade.h), [`cel_outline.h`](include/hacc/effects/material/cel_outline.h) |
+| [`include/hacc/graph/`](include/hacc/graph/node_meta.h) | [`node_meta.h`](include/hacc/graph/node_meta.h): node and pin descriptions, and an estimate of layers and GPU time for a list of nodes |
+| [`include/hacc/ui/`](include/hacc/ui/perf_hud.h) | [`perf_hud.h`](include/hacc/ui/perf_hud.h): the performance display every demo draws in the top-left corner (CPU and GPU time, memory, frame rate, two graphs), with its font in [`saira_bold_20.h`](include/hacc/ui/saira_bold_20.h) |
+| [`include/hacc/hybrid/`](include/hacc/hybrid/) | Optional helpers that run on the SH-4 CPU once for each vertex: [`cel_shade_vtx.h`](include/hacc/hybrid/cel_shade_vtx.h), [`cloud_lobe_vtx.h`](include/hacc/hybrid/cloud_lobe_vtx.h) and [`outline_extrude.h`](include/hacc/hybrid/outline_extrude.h). `hacc.h` does not include them; include the one you need |
+
+Outside `include/`:
+
+| Path | Holds |
+| --- | --- |
+| [`examples/`](examples/) | The four demos |
+| [`probes/`](probes/) | The five hardware probes, `01_alu_proof` to `05_impulse_engine` |
+| [`tests/test_hacc_asm.c`](tests/test_hacc_asm.c) | The host test |
+| [`tools/`](tools/) | [`check_forbidden_calls.py`](tools/check_forbidden_calls.py), [`fetch_deps.sh`](tools/fetch_deps.sh), [`hacc_nodes.json`](tools/hacc_nodes.json), and the bakers for the font ([`bake_saira_font.py`](tools/bake_saira_font.py)) and the desert scene ([`bake_tatooine.py`](tools/bake_tatooine.py)) |
+| [`docs/HACC_SPEC.md`](docs/HACC_SPEC.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | The registers, every operation and its exact arithmetic, and the chip limits the code works around |
+| [`docs/language/examples/`](docs/language/examples/) | The sample `.hacc` files: [`cel_ink.hacc`](docs/language/examples/post/cel_ink.hacc), [`vol_cloud.hacc`](docs/language/examples/volume/vol_cloud.hacc), [`custom_inline_asm.hacc`](docs/language/examples/asm/custom_inline_asm.hacc) |
+| [`docs/research/`](docs/research/README.md) | Design studies: which further effects could run on the chip, and reviews of the cel shading and of demo speed |
+
+## Wiki
+
+| Page | Covers |
+| --- | --- |
+| [Wiki home](wiki/README.md) | Index of the pages below, and a map for AI tools ([`wiki/llms.txt`](wiki/llms.txt)) |
+| [Setup](wiki/setup.md) | Host test, fetching the libraries, building, and sending a program to a console |
+| [Documentation](wiki/documentation.md) | The header layers, the optional `hybrid/` layer, `hacc_asm`, the sample `.hacc` files and the node catalogue |
+| [Recommended settings](wiki/recommended-settings.md) | Texture sizes for off-screen passes, the chip limits to stay inside, and running SH-4 work while the chip draws |
+| [Twin Sun bloom guide](wiki/twin-sun-bloom-guide.md) | Settings and pitfalls for the 640 x 480 desert scene with bloom |
+| [Benchmarks](wiki/benchmarks.md) | Timings and frame rates measured on a console |
+| [Screenshots](wiki/screenshots.md) | Pictures captured from a console |
+| [License and credit](wiki/license-and-credit.md) | The whole-repository rule, the credit line and the terms of the libraries HACC uses |
+
+## Measured on a console
+
+The figures in this section were measured on a retail Dreamcast (chip revision Holly 2.42). They were taken on earlier builds of the programs; [Benchmarks](wiki/benchmarks.md) has more figures and lists which rows need measuring again.
+
+Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU time** is how long the chip took to draw a pass. **TA errors** are faults reported by the chip's tile accelerator, the part that receives polygons; all six counters were zero in the anime fight and probe 04 runs.
+
+### Anime fight: 20 seconds at 60 frames a second
+
+[`examples/anime_fight_60fps/main.c`](examples/anime_fight_60fps/main.c) draws each frame in four passes. While the chip draws the last pass, the SH-4 works out the next frame, so that work costs no frame time.
+
+| Pass | Size | What it draws | GPU time |
+| --- | --- | --- | --- |
+| 0 | 96 x 64 RTT | Cloud layer: two octaves of noise lit from the sun's direction, with the cloud shadowing itself (Beer-Lambert), using `ACC2` | `1.56 ms` (`0.05 ms` CPU) |
+| 1 | 192 x 144 RTT | The fight: jointed 3D fighters in three cartoon light bands, depth-tested clouds, aura flames, sparks and shockwaves | `1.66 ms` |
+| 2 | 192 x 144 RTT | Black ink outlines from a two-tap diagonal edge detect in `ACC2`, bright-pass bloom, and a two-frame negative flash on impact | `5.90 ms` |
+| 3 | 640 x 480 screen | One quad that scales the picture up, plus the on-screen text | `6.17 ms` |
+
+| Measurement | Value |
+| --- | --- |
+| Total GPU time, four passes | `15.29 ms` (`1557 + 1664 + 5901 + 6169 us`) |
+| SH-4 time to simulate the next frame, all inside pass 3 | `1.57 ms` (`4.63 ms` of pass 3 left over) |
+| SH-4 time to submit all polygons | `0.49 ms` |
+| 20 second run (`1200` frames) | `59.9 FPS` (`20,013 ms`; NTSC video is `59.94 Hz`) |
+
+| Act 1: power up and clash | Act 2: fight in the clouds |
+| :---: | :---: |
+| ![Act 1 clash](docs/media/hacc-fight-clash.png) | ![Act 2 fight in the clouds](docs/media/hacc-fight-clouds.png) |
+
+| Act 4: the punch (bloom and ink outlines) | Act 5: knockback through the clouds |
+| :---: | :---: |
+| ![Act 4 punch](docs/media/hacc-fight-punch.png) | ![Act 5 knockback](docs/media/hacc-fight-knockback.png) |
+
+### Shader showcase: four modes
+
+[`examples/shader_demo_60fps/main.c`](examples/shader_demo_60fps/main.c) renders a 3D scene to a 224 x 168 texture, runs one effect over it, and scales the result to 640 x 480. Each mode ran for 300 frames.
+
+| Mode | SH-4 CPU, total | SH-4 CPU, effect pass only | GPU, total | Frame rate over 300 frames |
+| --- | --- | --- | --- | --- |
+| `1/4` Raw 3D scene | `0.91 ms` | `0.000 ms` | `6.60 ms` | `60.1 FPS` (`4,989 ms`) |
+| `2/4` Neon edges | `0.79 ms` | `0.035 ms` | `11.40 ms` | `60.0 FPS` (`4,998 ms`) |
+| `3/4` Comic ink | `0.79 ms` | `0.037 ms` | `12.24 ms` | `60.0 FPS` (`4,998 ms`) |
+| `4/4` Thermal and bloom | `0.79 ms` | `0.032 ms` | `9.87 ms` | `60.0 FPS` (`4,999 ms`) |
+
+| Raw 3D scene | Neon edges (`ACC2`) |
+| :---: | :---: |
+| ![Raw 3D scene](docs/media/raw-60.png) | ![Neon edges](docs/media/neon-60.png) |
+
+| Comic ink (`ACC2 * R0`) | Thermal and bloom (colour clamp and `ACC2`) |
+| :---: | :---: |
+| ![Comic ink](docs/media/comic-60.png) | ![Thermal and bloom](docs/media/thermal-60.png) |
+
+### Probe 04: eight arithmetic checks
+
+[`probes/04_alu_extended/main.c`](probes/04_alu_extended/main.c) draws each operation on a small test tile, reads it back and compares it with the expected values. `err=0` means every pixel matched. The run reported no TA errors and returned to the loader.
+
+| Check | What the chip is asked to do | Result printed |
+| --- | --- | --- |
+| `E1 PAL_DIV` | Divide: a palette holding reciprocals, then a multiply (2 layers) | `err=0` over `1024` px (`a=100, b=93 -> 68`) |
+| `E2 PAL_4BANK` | Four 256-entry palettes in use at once (square root, square, ACES tone curve, four cartoon bands) | `err=0` over `1024` px (`samples=183,86,160,170`) |
+| `E3 OARGB_FMA` | `clamp(tex * argb + oargb)` in one layer | `err=0` over `1024` px (`px0_r=64`, `px31_r=191`) |
+| `E4 ALPHA_LANE` | Blend two values by the alpha stored in `R0` (`DESTALPHA` and `INVDESTALPHA`) | `err=0` (`r@x0=136`, `r@x16=198`, `r@x31=255`) |
+| `E5 YUV_SIGNED` | 3 x 3 matrix with signed inputs (`-128..+127`) through a `YUV422` texture | Offset-128 `UYVY` exact (`808080`, `07dc00`) |
+| `E6 BUMP_LIGHT` | `K1 + K2*sin(S) + K3*cos(S)*cos(R - Q)` through a bump-map texture, unfiltered | `x=0,8,16,24,31 -> 48 164 48 0 27` |
+| `E7 FOG_RAMP` | A 128-entry curve through the fog table | `z=near..far R -> 233 79 14 0` |
+| `E8 MIP_BIAS` | Pick a sharper or blurrier mipmap level with the mipmap bias (`0.25` against `3.75`) | `sharp=0000ff`, `blur=ff0000` |
 
 ## License, Usage & Protections
 

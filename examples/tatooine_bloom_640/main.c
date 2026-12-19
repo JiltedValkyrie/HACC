@@ -49,13 +49,13 @@
 #define HI_H             64u
 #define HI_TW            128u
 #define HI_TH            64u
-#define HI_BYTES         (HI_TW * HI_TH * 2u)
+#define HI_BYTES         (HI_TW * (HI_TH + HACC_PVR021_GUARD_ROWS) * 2u)
 
 #define MID_W            48u
 #define MID_H            32u
 #define MID_TW           64u
 #define MID_TH           32u
-#define MID_BYTES        (MID_TW * MID_TH * 2u)
+#define MID_BYTES        (MID_TW * (MID_TH + HACC_PVR021_GUARD_ROWS) * 2u)
 
 #define LO_W             24u
 #define LO_H             16u
@@ -73,7 +73,7 @@
 #define COMB_H           32u
 #define COMB_TW          64u
 #define COMB_TH          32u
-#define COMB_BYTES       (COMB_TW * COMB_TH * 2u)
+#define COMB_BYTES       (COMB_TW * (COMB_TH + HACC_PVR021_GUARD_ROWS) * 2u)
 
 #define PBR_TEX_SIDE     512u
 #define PBR_TEX_BYTES    (PBR_TEX_SIDE * PBR_TEX_SIDE * 2u)
@@ -1532,6 +1532,8 @@ int main(void) {
         printf("tatooine_640: VRAM alloc FAILED\n");
     } else {
         load_scene_resources();
+        printf("tatooine_640: VRAM free after load = %lu bytes\n",
+               (unsigned long)pvr_mem_available());
         calibrate(&times);
 #ifdef HACC_TATOOINE_SHOT_PREFIX
         run_capture(&times);

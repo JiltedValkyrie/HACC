@@ -10,8 +10,11 @@ Every header in `include/hacc/` belongs strictly to one layer:
 
 1. **`core/`**: Types, register masks, store-queue (`SQ`) packet emitters, bare-metal HACC-ASM opcodes, tilecut RTT pass boundaries (`pass.h`), and the Impulse Engine (`impulse.h`: bare-metal `PVR_ISP_START` micro-kick virtual register bank `R2..R5` and modifier-volume 2-parameter branching). Never depends on `math/` or `effects/`.
 2. **`math/`**: Atomic Holly ALU operations (`blend_alu.h`, `lut_pal.h`, `yuv_signed.h`, `trig_bump.h`, `fog_ramp.h`, `mip_blur.h`, `compare.h`, `sample.h`). Every visual math node in **KOSMOS Designer** maps 1-to-1 to a function here.
-3. **`effects/`**: Composable Unreal-style **Material Functions** (`effects/post/` for full-screen passes: `cel_ink.h`, `bloom_wide.h`, `neon_edge.h`, `thermal.h`; `effects/volume/vol_cloud.h`; `effects/material/` for toon shading: `cel_shade.h`, `cel_outline.h`) built from `core/` and `math/` primitives.
+3. **`effects/`**: Composable Unreal-style **Material Functions** (`effects/post/` for full-screen passes: `cel_ink.h`, `bloom_wide.h`, `neon_edge.h`, `thermal.h`; `effects/volume/vol_cloud.h`; `effects/material/` for toon shading on the graphics chip: the palette-ramp shader in `cel_shade.h` and the ink-hull polygon headers in `cel_outline.h`) built from `core/` and `math/` primitives.
 4. **`graph/`**: Visual graph descriptors (`node_meta.h`), pin types, and live GPU layer/microsecond budget estimators for **KOSMOS Designer**.
+5. **`hybrid/`** (optional): Helpers that run on the SH-4 once for each vertex or each draw, never for each pixel. `cel_shade_vtx.h` gives a vertex its three-band toon colour (`hacc_cel_shade_rgb`, `hacc_cel_palette_t`), `cloud_lobe_vtx.h` colours a vertex of a cloud built from shaded lobes (`hacc_fx_vol_cloud_shade_lobe_vtx`, `hacc_cloud_ramp_t`), and `outline_extrude.h` pushes a vertex out along its normal to build an ink hull (`hacc_outline_extrude_vtx`). `hacc/hacc.h` does not include this layer and nothing in `core/`, `math/`, `effects/` or `graph/` depends on it: include the header you want yourself, for example `#include "hacc/hybrid/cel_shade_vtx.h"`.
+
+All per-pixel work runs on the graphics chip through `core/`, `math/` and `effects/`. The SH-4 only prepares vertices and draws, and `hybrid/` is where HACC's own helpers for that live.
 
 ## 2. Holly 2.42 6-Register File
 

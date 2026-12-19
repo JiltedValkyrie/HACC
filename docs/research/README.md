@@ -11,6 +11,7 @@ Every pixel is shaded by the PVR, and nothing falls back to the CPU for per-pixe
 | [03-pbr-materials.md](03-pbr-materials.md) | Ten 256 x 256 materials, how PBR maps onto Holly, formats and video memory |
 | [04-cel-shading.md](04-cel-shading.md) | What the existing cel shading and outline code do, what is wrong with it, and eight ranked improvements |
 | [05-cloud-ocean-speed.md](05-cloud-ocean-speed.md) | Where the time goes in the SH4DER-PVR cloud and ocean demos, and why HACC's cloud and bloom are fast |
+| [06-aica-compute.md](06-aica-compute.md) | What the sound chip (ARM7 and DSP) can do for graphics, how data gets in and out, and how it shares with the sound library |
 
 ## Cost model used on every page
 
@@ -36,4 +37,5 @@ Rule that falls out of the model: do effects that need many layers in a small re
 | Effects | Free first: depth fog by fog table, grading by the present quad and the clamp, depth of field by mip bias. Then low-resolution effects at 192 x 144 or 320 x 240 |
 | PBR | The bump unit is a one-light per-pixel lighting engine. Start with albedo plus bump multiply for wood, stone, brick, fabric, ground and skin |
 | Cel shading | Fix the one-diagonal ink blur first. Then take ink from depth and bake the outline hull |
+| Sound chip compute | The G2 bus (about 5 MB/s each way) kills per-frame vertex, texture and shadow work. Keep two uses: free sound RAM as a cold texture store fed to video memory by background DMA, and audio-driven visuals from a DSP output register |
 | Cloud and ocean speed | The slow demos spend their time on the SH-4, ray-marching clouds and recomputing a 23,000-triangle sea. HACC's cloud and bloom run at about 6,000 pixels a layer |

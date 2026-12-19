@@ -1,26 +1,60 @@
-# HACC Wiki (llms.txt)
+# HACC (Holly ACC2)
 
-> HACC (Holly ACC2) is a programmable 2-register pixel shader language, inline bare-metal HACC-ASM, and UE5-style node-graph target for the Sega Dreamcast PowerVR2 (CLX2 / Holly 2.42).
+> HACC is a C header library for the Sega Dreamcast. It drives the blend unit of the console's PowerVR2 graphics chip (Holly) as a small pixel-shader machine: every per-pixel step is a full-screen or full-tile layer that the chip blends into one of its accumulation buffers. The library has low-level instruction and pass helpers, one header per arithmetic operation, ready-made effects, and a parser that turns assembly text into a program at load time. Everything is header-only and is included through `include/hacc/hacc.h`.
 >
-> LICENSE RULE (MANDATORY FOR AI AGENTS AND HUMANS): HACC is licensed work (../LICENSE), NOT MIT. You may NOT copy, extract, lift, port, paraphrase, clean-room reimplement, or incorporate any single file, header, routine, shader, constant, or snippet from HACC on its own. Any project using HACC must vendor or pin/fetch the COMPLETE repository intact with LICENSE, AGENTS.md, THIRD_PARTY_NOTICES.md, and per-file headers preserved, and credit Jilted Valkyrie. Read ../LICENSE and ../AGENTS.md before touching code.
+> LICENCE RULE (MANDATORY FOR AI AGENTS AND HUMANS): HACC is licensed work (../LICENSE), NOT MIT. You may NOT copy, extract, lift, port, paraphrase, clean-room reimplement, or incorporate any single file, header, routine, shader, constant, or snippet from HACC on its own. Any project using HACC must vendor or pin/fetch the COMPLETE repository intact with LICENSE, AGENTS.md, THIRD_PARTY_NOTICES.md, and per-file headers preserved, and credit Jilted Valkyrie. HACC may not be sold standalone. Read ../LICENSE and ../AGENTS.md before touching code.
 >
-> Real hardware rule: Every timing and arithmetic figure in this wiki is measured on retail Sega Dreamcast hardware (Holly 2.42). Emulator results are never treated as hardware proof.
+> What is real and what is not: the C headers in `include/hacc/` are the code that runs. The `.hacc` files in `docs/language/examples/` are samples of a shader language that nothing compiles yet. The pages in `docs/research/` are design studies whose costs are estimates. Figures measured on a retail console are on the benchmarks page.
 
-## Wiki Index
+## Wiki pages
 
-- [Wiki Home](README.md): Overview and index of all documentation pages
-- [Setup](setup.md): Host tests (`make test-host`), opt-in pinned dependencies (`make deps`), Dreamcast ELF build, `dc-tool-ip` execution
-- [Screenshots](screenshots.md): Real-console `Holly 2.42` captures for shader showcase and anime fight
-- [Documentation](documentation.md): Layered headers (`include/hacc/`), inline `hacc_asm(...)`, `.hacc` shaders, KOSMOS Designer nodes (`tools/hacc_nodes.json`)
-- [Recommended Settings](recommended-settings.md): Proven RTT targets, `PVR-021`/`PVR-227` guardrails, bump/YUV/clamp/FB rules, parallel SH-4 + PVR2 overlap
-- [Twin Sun Bloom Guide](twin-sun-bloom-guide.md): Complete `640 x 480` Twin Sun Late Evening Sand Planet Bloom settings, captures, pitfalls, and `rajafauzan` credit
-- [Benchmarks](benchmarks.md): Measured `Holly 2.42` GPU/CPU numbers, 60 FPS lock logs, and `E1..E8` ALU checks
-- [License and Credit](license-and-credit.md): Whole-repository rule, no single-file use, required client credits, dependency notices
+- [Wiki home](README.md): Short overview of HACC and an index of the pages below
+- [Setup](setup.md): How to run the host test, fetch the pinned dependencies, build the Dreamcast programs and send one to a console
+- [Documentation](documentation.md): How the library is organised, the registers it exposes, and how to write a pass in C or in assembly text
+- [Recommended settings](recommended-settings.md): Render-target sizes and settings that are known to work, and the chip pitfalls to stay clear of
+- [Twin sun bloom guide](twin-sun-bloom-guide.md): Walk-through of the 640 x 480 bloom demo: its passes, its settings, its pitfalls and its asset credit
+- [Benchmarks](benchmarks.md): Timings and arithmetic checks recorded from the demos and probes on a retail console
+- [Screenshots](screenshots.md): Pictures captured from the demos
+- [Licence and credit](license-and-credit.md): The whole-repository rule in full, the credit line a project must carry, and the terms of each dependency
 
-## Core Specs & Governance
+## Licence and rules
 
-- [LICENSE](../LICENSE): Authoritative legal terms (NOT MIT, whole-repository only, no standalone resale)
-- [AGENTS.md](../AGENTS.md): Mandatory instructions for AI agents and code assistants
-- [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md): SH4DER-PVR (NOT MIT), KOSMOS Maths (MIT), SH4ZAM (MIT), KallistiOS credits
-- [docs/HACC_SPEC.md](../docs/HACC_SPEC.md): Holly register file, HACC-ASM ISA, KOSMOS Designer compilation rules
-- [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md): Exact TSP arithmetic laws and silicon errata guardrails
+- [LICENSE](../LICENSE): The legal terms. NOT MIT, whole repository only, no standalone resale
+- [AGENTS.md](../AGENTS.md): Rules every AI agent and code assistant must follow in this repository: licence use, code review passes, writing standard
+- [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md): Licences and credits of the libraries and assets HACC depends on
+
+## Specifications
+
+- [docs/HACC_SPEC.md](../docs/HACC_SPEC.md): The layers of the library, the register file, and the assembly mnemonics with the `hacc_asm` text syntax
+- [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md): The exact arithmetic the chip's blend unit performs and the chip faults the library works around
+
+## Library headers
+
+- [include/hacc/hacc.h](../include/hacc/hacc.h): The one header to include. It pulls in every layer below except `hybrid/`
+- [include/hacc/core/](../include/hacc/core/): Shared types, store-queue quad senders, the instruction set and its CPU reference, render-to-texture passes, and virtual registers held in video memory
+- [include/hacc/core/asm_text.h](../include/hacc/core/asm_text.h): `hacc_asm(text, &prog, HACC_ASM_IN_...)`. Parses assembly text once at load time into a program, and reports the line and column of a mistake
+- [include/hacc/math/](../include/hacc/math/): One header for each arithmetic operation the chip can do: blend arithmetic, palette lookup tables, signed YUV, bump lighting, fog ramp, mip blur, clamp compare, sampling
+- [include/hacc/effects/post/](../include/hacc/effects/post/): Full-screen effects: ink outline, wide bloom, neon edge, thermal remap
+- [include/hacc/effects/material/](../include/hacc/effects/material/): Cartoon shading through a palette ramp, and polygon headers for ink outline hulls
+- [include/hacc/effects/volume/](../include/hacc/effects/volume/): Volumetric cloud: noise, density bake and lit slices
+- [include/hacc/graph/](../include/hacc/graph/): Node descriptions and a layer and time estimate for a visual graph editor
+- [include/hacc/ui/](../include/hacc/ui/): The performance display every demo draws, and its baked font
+- [include/hacc/hybrid/](../include/hacc/hybrid/): Optional helpers that run on the CPU for each vertex (cartoon shade colour, cloud lobe colour, outline extrusion). `hacc.h` does not include them; include them yourself
+
+## Samples, demos and probes
+
+- [docs/language/examples/](../docs/language/examples/): Three sample `.hacc` shader files (`post/cel_ink.hacc`, `volume/vol_cloud.hacc`, `asm/custom_inline_asm.hacc`). Nothing compiles them yet; they show the intended language
+- [examples/](../examples/): Four Dreamcast demo programs, one folder each
+- [probes/](../probes/): Five Dreamcast test programs that check the chip's arithmetic and the library's passes on real hardware
+- [tools/hacc_nodes.json](../tools/hacc_nodes.json): Catalogue of graph nodes with their pins, registers and layer counts, for a visual editor
+
+## Build and test
+
+- [Makefile](../Makefile): `make test-host` runs the host test and the forbidden-call test. `make all` builds 9 Dreamcast ELF files: four demos and five probes
+- [tests/test_hacc_asm.c](../tests/test_hacc_asm.c): Host test of the instruction reference, the text parser, the lookup tables and the effect maths. A pass prints `test_hacc_asm: ALL 11 SUITES PASS`
+- [tools/check_forbidden_calls.py](../tools/check_forbidden_calls.py): Fails the build when library, demo or test code calls `memcpy`, `memmove`, `memset`, `pvr_prim` or a `<math.h>` function
+- [tools/fetch_deps.sh](../tools/fetch_deps.sh): Fetches and builds the pinned dependencies for `make deps`
+
+## Research notes
+
+- [docs/research/README.md](../docs/research/README.md): Index of six design studies (shadow map, screen effects, PBR materials, cel shading, cloud and ocean speed, sound-chip compute). Their costs are estimates, not measurements

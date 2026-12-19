@@ -6,12 +6,13 @@ HACC treats the Dreamcast PowerVR2 (CLX2 / Holly) Texture and Shading Processor 
 
 ## 1. Layered Header Architecture (`include/hacc/`)
 
-Code is partitioned into four non-circular layers under `include/hacc/hacc.h` (see [HACC_SPEC.md](HACC_SPEC.md)):
+Code is partitioned into four non-circular layers under `include/hacc/hacc.h`, plus one optional layer that you include yourself (see [HACC_SPEC.md](HACC_SPEC.md)):
 
 - **`core/` (`types.h`, `sq.h`, `asm.h`, `pass.h`)**: Register masks, store-queue (`SQ`) 32-byte packet emitters (including `ksma_sqsend_rec_t` for `oargb`), inline `HACC-ASM` bytecode/VM ops, and tilecut RTT pass guards.
 - **`math/` (`blend_alu.h`, `compare.h`, `sample.h`, `lut_pal.h`, `yuv_signed.h`, `trig_bump.h`, `fog_ramp.h`, `mip_blur.h`)**: Atomic Holly ALU operations matching **KOSMOS Designer** graph nodes 1-to-1.
 - **`effects/` (`post/` for screen effects, `volume/` for clouds, `material/` for surface toon shading)**: Composable UE5-style Material Functions built purely from `core/` and `math/`.
 - **`graph/` (`node_meta.h`, `tools/hacc_nodes.json`)**: Machine-readable node schemas, typed pins, and GPU TSP/VRAM budget metadata for KOSMOS Designer.
+- **`hybrid/` (`cel_shade_vtx.h`, `cloud_lobe_vtx.h`, `outline_extrude.h`)**: Optional SH-4 helpers that run once for each vertex or draw (toon bands in the vertex colour, cloud lobe colour, ink-hull extrusion). Not included by `hacc/hacc.h`, and never needed by the four layers above, which do all per-pixel work on the graphics chip.
 
 ## 2. Register Model
 

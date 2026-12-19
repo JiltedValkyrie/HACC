@@ -14,6 +14,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "hacc/hacc.h"
+#include "hacc/hybrid/cel_shade_vtx.h"
+#include "hacc/hybrid/cloud_lobe_vtx.h"
+#include "hacc/hybrid/outline_extrude.h"
 
 /* Largest program the text tests run through the CPU reference. */
 #define TEST_ASM_MAX HACC_ASM_PROG_MAX

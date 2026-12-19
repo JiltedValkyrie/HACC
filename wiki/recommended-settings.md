@@ -1,56 +1,95 @@
-# Recommended Settings & Hardware Guardrails
+# Recommended Settings
 
-All recommendations below are grounded in retail `Holly 2.42` console runs (`probes/01_alu_proof` through `probes/04_alu_extended` and the 60 FPS demos).
+This page lists the settings to start from when you build a scene with HACC: how big to make each off-screen picture, how to order the work in a frame, and the hardware rules you must follow so the PowerVR2 graphics chip (the Holly chip, revision 2.42 in a retail Dreamcast) draws correctly. It is for a programmer who has HACC building (see [Setup](setup.md)) and is writing a first demo.
 
-## 1. RTT Resolution & Budget Targets (`60 Hz` Lock)
+Every timing quoted here is copied from [Benchmarks](benchmarks.md), which records what was measured on a retail console and with which demo. If you change a demo, measure again; do not rely on these figures for different content.
 
-| Pass Type | Proven Resolution | Typical GPU Cost (`Holly 2.42`) | Notes |
-| --- | --- | --- | --- |
-| Procedural noise / volumetric clouds | `96 x 64` (bilinear upscale) | `~1.56 ms` | Smooth multi-octave clouds look clean filtered into scene (`Pass 0`) |
-| 3D scene + post-process shader (complex multi-pass) | `192 x 144` (`Pass 1 + Pass 2`) | `~1.66 ms` + `~5.90 ms` | Leaves margin under `16.67 ms` with `640 x 480` present (`~6.17 ms`) |
-| Single post-process shader (Edge / Comic Ink / Thermal) | `224 x 168` RTT | `~9.87 – 12.24 ms` total | Full 60 FPS (`60.0 – 60.1 FPS`) including `640 x 480` present |
+## Terms used on this page
 
-## 2. Parallel SH-4 + PVR2 Overlap Pattern
-
-Never call `sh4der_pvrx_wait_idle()` right after kicking the final `640 x 480` display pass:
-
-1. Wait on `sh4der_pvrx_wait_idle()` before ending each earlier `sh4der_tilecut` RTT pass (`Pass 0..2`).
-2. Kick the final un-cut `640 x 480` present pass (`Pass 3`).
-3. Immediately run next frame's SH-4 kinematics, physics, and 3D projection into a double-buffered RAM array while Holly rasterizes `Pass 3`.
-4. Call `sh4der_pvrx_wait_idle()` at the start of frame `N + 1`.
-
-On `anime_fight_60fps`, this hides `1.57 ms` of SH-4 work 100% inside the `6.17 ms` GPU present pass, with `4.63 ms` GPU idle margin remaining.
-
-## 3. Dense 3D Scene Pairing (`kosmaths`)
-
-HACC pixel shaders spend only `0.03 – 0.05 ms` on the SH-4 (2 to 10 fullscreen quads per pass). Once the 3D scene feeding HACC scales from hundreds of triangles to full game environments:
-- Use [`kosmaths`](setup.md#2-dreamcast-toolchain--opt-in-pinned-dependencies) `ksma_mesh_ram.h` / `ksma_mesh_ram_lit.h` / `ksma_mesh.h` (`KSMA_MESH_STRIPS`) for XMTRX + FSRRA straight-to-TA streaming.
-- Use `ksma_planes6_cull_batch` before matrix setup, and `ksma_skin.h` / `ksma_seam_pair.h` for skinned characters.
-
-## 4. Mandatory Silicon Errata & Driver Rules
-
-| Rule | Exact Setting | Reason |
-| --- | --- | --- |
-| **PVR-021 (RTT holdback)** | Allocate/render RTT `H + 2` scanlines tall | Prevents last-32-byte RTT holdback corruption when sampling bottom edges |
-| **PVR-227 (`opb_overflow_count`)** | `opb_overflow_count = 3` in `pvr_init_params_t` | Prevents TA OPB tile overflow dropouts |
-| **Non-twiddled `BUMP` filter** | Enforce `PVR_FILTER_NONE` on `PVR_TXRFMT_BUMP \| NONTWIDDLED` | Bilinear filter on non-twiddled bump hangs `Holly 2.42` |
-| **Bump `DECAL` base color** | Submit black base vertex (`0xff000000`) under `PVR_TXRENV_DECAL` | White base collapses `1*I + 1*(1-I)` to flat `255` instead of `cos(R - Q)` |
-| **32-bit `ARGB8888` FB readback** | Call `vid_set_mode(DM_640x480, PM_RGB0888)` before `pvr_init()` | Without `PM_RGB0888`, 16-bit FB aliases `pvr_mem_malloc()` VRAM and corrupts textures |
-| **32-bit vs 64-bit VRAM** | Never aim 32-bit linear `PVR_RENDER_ADDR` at 64-bit interleaved `pvr_mem_malloc()` | Hardware tile stride / swizzle mismatch |
-| **Direct `YUV422` chroma encoding** | Pack `offset-128` `UYVY` bytes (`u_s + 128`, `v_s + 128`) | Direct `PVR_TXRFMT_YUV422` expects offset-binary chroma in `0..255` mapped to `-128..+127` |
-| **Mipmap `1x1` offset (twiddled RGB565)** | Include `3`-texel (`6`-byte) hardware pad before level `0` (`1x1`) | Matches Holly twiddled mipmap stride layout cleanly |
-| **SQ / `oargb` packets** | 32-byte aligned `ksma_sqsend_rec_t` with `cxt.gen.specular = true` | Avoids `pvr_prim` cache thrashing and delivers single-layer FMA |
-
-## 5. Preset: Twin Sun Late Evening Sand Planet Bloom (`640 x 480` @ `30 FPS`)
-
-Recommended cinema preset verified on `Holly 2.42` (`examples/tatooine_bloom_640/main.c` + `include/hacc/effects/post/bloom_wide.h`, `29.9 FPS`, `23.74 ms` GPU, `6.75 ms` serial CPU, `10.52 ms` overlapped SH-4):
-
-| Stage | Recommended Setting |
+| Term | Meaning |
 | --- | --- |
-| **Multi-octave HACC Bloom** | `96 x 64` extract (`thr = 0xffa49492u`), 3 symmetric 5-tap Gaussian octaves (`48x32 -> 24x16 -> 12x8`, `w_center = 0x44444242u`, `w_corner = 0x2f2f2d2du`, `du = 0.75/tw`), merge (`0x7264605au / 0x947c7670u / 0xb8948a82u`), composite at `z = 40.0f` |
-| **Hotspots & Sun Limbs** | 2x `sh4der_torch_boost_mesh_core` (`z = 45..46`), crisp discs (`r0 = 0.94, r1 = 1.03`, `z = 47.0f`), drifted horizon wisps (`z = 47.5f`) |
-| **2-Light Hero Fill** | Backlit key `(0.34, 0.48, 0.81)` + opposite top-down fill `(-0.26, 0.84, -0.47)` via `shz_vec3_dot2`, overlapped with `Pass 5` using `shz_dcache_alloc_line` + `shz_sq_memcpy32_1` |
-| **Dual Volumetric Haze** | Horizon bank (`4` slices, `z = 12.2`, `opacity = 0.38`) + near-camera ground bank (`3` slices, `z = 2.2`, `top_y = 0.62`, `opacity = 0.40`) sharing `8 KB` `ARGB4444` noise |
-| **35mm Film Grain** | `sh4der_lens_grain_make` (`64 x 64`, `8 KB`), `SH4DER_LENS_MOVE_JUMP`, drawn once with `amp = 0.08`, `neutral = 0` at `z = 100.0f` (under HUD `z = 200.0f`) |
+| Pass | One scene sent to the chip: either drawn into a texture or drawn to the screen |
+| Render target | A texture in video memory that a pass draws into, so a later pass can read it |
+| Present pass | The last pass of a frame, which draws the finished picture to the `640 x 480` screen |
+| Tile | The chip draws the screen in `32 x 32` pixel squares called tiles |
+| Tile cut | Telling the chip to draw only the tiles a small render target covers (`sh4der_tilecut`, from SH4DER-PVR), so a small pass costs little |
 
-Full parameter tables, hardware breakdown, and pitfalls: [Twin Sun Late Evening Sand Planet Bloom](twin-sun-bloom-guide.md).
+## 1. How big to make each render target
+
+A frame at 60 frames a second has `16.67 ms` in total. A small render target is cheap for the chip, and the picture is stretched up to the screen with bilinear filtering afterwards. These are the sizes the demos use and what each cost when measured:
+
+| What the pass draws | Size | Measured chip time | Where it is used |
+| --- | --- | --- | --- |
+| Soft procedural clouds | `96 x 64` | `1.56 ms` | `examples/anime_fight_60fps` (`CLOUD_W`, `CLOUD_H`) |
+| 3D scene, then an effect over it, as two passes | `192 x 144` each | `1.66 ms` and `5.90 ms` | `examples/anime_fight_60fps` (`RTT_W`, `RTT_H`) |
+| 3D scene with one full-screen effect (neon edge, comic ink or thermal) | `224 x 168` | `9.87` to `12.24 ms` for the whole frame | `examples/shader_demo_60fps` (`RTT_W`, `RTT_H`) |
+| Present pass that stretches the result to the screen | `640 x 480` | `6.17 ms` | `examples/anime_fight_60fps` |
+
+With those sizes the fight demo measured `15.29 ms` of chip time across four passes and ran at `59.9` frames a second, and the three effect modes of the shader demo ran at `60.0` frames a second.
+
+A render target lives inside a power-of-two texture: the demos put their `192 x 144` and `224 x 168` targets inside `256 x 256` textures. The tile cut for a pass must cover the picture plus its 2 spare rows (section 4), rounded up to whole tiles: `7 x 6` tiles for `224 x 168`, and `6 x 5` tiles for `192 x 144`.
+
+## 2. How to order the work in a frame
+
+The processor (the SH-4) and the chip can work at the same time. The chip spends several milliseconds drawing the present pass, and the processor would otherwise sit idle. Use that time to work out the next frame.
+
+1. Draw each render target with `hacc_rtt_begin` and `hacc_rtt_end` (`include/hacc/core/pass.h`). `hacc_rtt_end` waits until the chip has finished (`sh4der_pvrx_wait_idle`) before it restores the full tile area, so each of these passes is complete before the next one reads its texture.
+2. Send the present pass.
+3. Do **not** wait for the chip now. Run the next frame's movement, animation and 3D projection straight away, writing into a second copy of the frame's data so the frame being drawn is not disturbed.
+4. Wait for the chip (`sh4der_pvrx_wait_idle`) at the start of the next frame, before the first pass.
+
+In the fight demo this hid `1.57 ms` of processor work inside the `6.17 ms` present pass, and the chip still had `4.63 ms` to spare. The figures are in [Benchmarks](benchmarks.md), section 1.
+
+## 3. Large 3D scenes
+
+HACC's effects are a few full-screen rectangles per pass, so they cost the processor very little: the shader demo measured `0.032` to `0.037 ms` for its effect pass. The 3D scene that feeds the effects is where processor time goes once it grows from a few hundred triangles to a full game level.
+
+For that geometry use KOSMOS Maths (`kosmaths`, fetched with SH4DER-PVR as described in [Setup](setup.md)):
+
+| Need | Header |
+| --- | --- |
+| Send a stored mesh to the chip, transformed by the SH-4's matrix instructions | `ksma_mesh_ram.h`, `ksma_mesh.h` (the `KSMA_MESH_STRIPS` form) |
+| The same with one light worked out per vertex | `ksma_mesh_ram_lit.h` |
+| Skip objects outside the view before any matrix work | `ksma_planes6_cull_batch` (`ksma_planes.h`) |
+| Skinned characters | `ksma_skin.h`, `ksma_seam_pair.h` |
+
+HACC also has a small optional layer of per-vertex helpers that run on the SH-4, in `include/hacc/hybrid/` (cartoon shading of one vertex, colouring one vertex of a cloud, and pushing a vertex outwards for an ink outline). `hacc/hacc.h` does not include them; include the header you need yourself.
+
+## 4. Hardware rules you must follow
+
+Each row is a rule the demos and probes follow. Two of them carry the reference number they have in SH4DER-PVR's list of measured hardware behaviour (`PVR-021`, `PVR-227`), because HACC's source comments and other pages use the same numbers.
+
+| Rule | What to do | What goes wrong otherwise |
+| --- | --- | --- |
+| Spare rows under every render target (`PVR-021`) | Make the texture at least 2 rows taller than the picture and render that taller area. `HACC_PVR021_GUARD_ROWS` (`include/hacc/core/types.h`) is `2`; `hacc_rtt_begin` and `hacc_vreg_alloc` add it for you, and `hacc_impulse_tile_rows_pvr021(h)` gives the number of tile rows to cover | The chip holds back the last 32 bytes of each render and only writes them at the next render, so without spare rows the end of the bottom row holds stale pixels |
+| Overflow room for the chip's tile lists (`PVR-227`) | Set `opb_overflow_count` to `3` in `pvr_init_params_t`. Every demo does (`OPB_OVERFLOW`) | With no overflow room, polygons go missing from busy tiles and the chip's error counts do not show it |
+| Bump-map textures that are not twiddled | Use `PVR_FILTER_NONE`, never bilinear. `include/hacc/math/trig_bump.h` sets this | Bilinear filtering on a non-twiddled bump texture hangs the chip |
+| Bump-map lighting | Draw with `PVR_TXRENV_DECAL` and a black base colour (`0xff000000`), as `trig_bump.h` does | A white base colour gives flat white instead of the lit result |
+| Reading the picture back at 32 bits per pixel | Call `vid_set_mode(DM_640x480, PM_RGB0888)` before `pvr_init()`. Probes 02, 03 and 04 do | With a 16-bit screen mode the 32-bit picture overlaps video memory handed out by `pvr_mem_malloc()` and corrupts textures |
+| Two views of video memory | Never point the 32-bit `PVR_RENDER_ADDR` at a block from `pvr_mem_malloc()`, which is addressed through the 64-bit interleaved view | The two views lay bytes out differently, so the picture lands in the wrong place |
+| `YUV422` textures holding signed values | Store each chroma byte as the signed value plus 128 (`HACC_YUV_CHROMA_ZERO` in `include/hacc/math/yuv_signed.h`) | The chip reads chroma bytes `0..255` as `-128..+127`; a byte stored without the offset decodes to the wrong colour |
+| Mipmapped twiddled `RGB565` textures | Leave 3 texels (6 bytes) of padding before the `1 x 1` level (`HACC_MIP_CHAIN_PAD_TEXELS` in `include/hacc/math/mip_blur.h`) | The chip's layout for a twiddled mip chain starts with that padding; without it the levels do not sit where the chip reads them |
+| Sending polygons | Send through the store queues with `hacc_sq_rect` and `hacc_sq_rect_oargb` (`include/hacc/core/sq.h`); never call `pvr_prim`. For the one-layer multiply-and-add, the header needs `cxt.gen.specular = true` so the chip reads the offset colour | `pvr_prim` is slow, and without the specular bit the offset colour is ignored |
+| Palette lookup tables | There are 4 banks of 256 entries (`HACC_LUT_BANK_COUNT` in `include/hacc/math/lut_pal.h`). A bank number above 3 wraps round | A fifth table overwrites the first |
+| Performance display in demos | Every demo in `examples/` draws `hacc_hud_t` (`include/hacc/ui/perf_hud.h`), stops its processor timer before the display is drawn, and subtracts the display's own chip cost with `hacc_hud_set_gpu_discount` | The numbers on screen would include the cost of showing them |
+
+## 5. Preset: twin-sun evening desert with wide bloom (`640 x 480`, 30 frames a second)
+
+`examples/tatooine_bloom_640` draws a full-resolution desert scene with a wide glow around two suns. It measured `29.9` frames a second, with `23.74 ms` of chip time, `6.75 ms` of processor time to send the six passes, and `10.52 ms` of processor lighting work hidden behind the present pass ([Benchmarks](benchmarks.md), section 5).
+
+These are the values the demo uses. The complete tables, the pass-by-pass breakdown and the pitfalls are in the [Twin Sun bloom guide](twin-sun-bloom-guide.md).
+
+| Stage | Setting |
+| --- | --- |
+| Wide bloom (`include/hacc/effects/post/bloom_wide.h`) | Bright areas extracted at `96 x 64` with threshold `0xffa49492u`. Three blur steps at `48 x 32`, `24 x 16` and `12 x 8`, each with centre weight `0x44444242u`, corner weight `0x2f2f2d2du` and taps `0.75` of a texel apart. Merged at `48 x 32` with weights `0x7264605au`, `0x947c7670u`, `0xb8948a82u`. Drawn over the scene at depth `40.0f` |
+| Sun hotspots and discs | Two `sh4der_torch_boost_mesh_core` hotspots at depths `45.0f` and `46.0f`; sun discs whose edge runs from `0.94` to `1.03` of the disc radius, at depth `47.0f`; thin horizon streaks at depth `47.5f` |
+| Two lights on the main dome and the near vaporator | Sun direction `(0.34, 0.48, 0.81)` and an opposite fill from above `(-0.26, 0.84, -0.47)`, both worked out with `shz_vec3_dot2`. The lit vertices are built in RAM while the chip draws the present pass, then copied to the chip with `shz_sq_memcpy32_1` |
+| Two layers of haze (`sh4der_mist`) | A horizon bank (`4` slices, `z = 12.2`, opacity `0.38`) and a ground bank near the camera (`3` slices, `z = 2.2`, top at `y = 0.62`, opacity `0.40`), sharing one `64 x 64` `ARGB4444` noise texture (`8 KB`) |
+| Film grain (`sh4der_lens`) | One `64 x 64` grain tile from `sh4der_lens_grain_make`, moved with `SH4DER_LENS_MOVE_JUMP`, drawn once at strength `0.08` and depth `100.0f`, under the performance display at depth `200.0f` |
+
+## Pitfalls
+
+- **A render target read by the next pass must be finished first.** If you end a pass yourself instead of using `hacc_rtt_end`, wait for the chip before you restore the full tile area.
+- **Do not wait for the chip right after the present pass.** That throws away the time section 2 uses for the next frame.
+- **Allocate the spare rows, not just render them.** `hacc_rtt_begin` renders `h + 2` rows; the texture you pass must be at least that tall. The demos round the texture height up to a power of two, which already leaves room.
+- **Timings belong to the content that was measured.** More polygons, larger targets or more layers change them. Measure your own scene on a console.

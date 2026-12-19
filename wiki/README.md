@@ -1,24 +1,50 @@
 # HACC Wiki
 
-Central hub for **HACC (Holly ACC2)** setup, real-hardware screenshots, language & node-graph documentation, recommended Dreamcast settings, console benchmarks, and licensing rules.
+HACC (Holly ACC2) is a C header library for per-pixel effects on the Sega Dreamcast. It runs them on the console's PowerVR2 graphics chip, known as Holly, by blending layers of polygons into the chip's two colour buffers. HACC calls the second buffer ACC2, and that is where the name comes from.
+
+This wiki is for programmers who build Dreamcast software with KallistiOS and want to use HACC, or want to see what it does before they try it. You do not need to know the PowerVR2 chip in detail to start.
 
 > **Important:** HACC is licensed work ([`../LICENSE`](../LICENSE)), **NOT MIT**. Projects must include or pin/fetch the complete HACC repository intact with attribution — never copy single files, headers, or snippets. See [License and Credit](license-and-credit.md) and [`../AGENTS.md`](../AGENTS.md).
 
-## Wiki Pages
+## Where to start
 
-| Page | Purpose |
+1. Read [License and Credit](license-and-credit.md) before you copy or link anything.
+2. Follow [Setup](setup.md) to run the tests on your PC and build the demos for the console.
+3. Read [Documentation](documentation.md) to learn how the library is laid out and how to call it.
+
+## Wiki pages
+
+| Page | What you get from it |
 | --- | --- |
-| [Setup](setup.md) | Zero-dep host tests, pinned Dreamcast demo dependencies (`make deps`), local checkouts, running via `dc-tool-ip` |
-| [Screenshots](screenshots.md) | Retail Dreamcast (`Holly 2.42`) frame captures for all modes and anime fight acts |
-| [Documentation](documentation.md) | 4-layer architecture (`core/`, `math/`, `effects/`, `graph/`), inline `hacc_asm(...)`, `.hacc` shaders, KOSMOS Designer nodes |
-| [Recommended Settings](recommended-settings.md) | Proven RTT resolutions, silicon errata guardrails (`PVR-021`, `PVR-227`), parallel SH-4 overlap, `kosmaths` pairing |
-| [Twin Sun Bloom Guide](twin-sun-bloom-guide.md) | Recommended settings, captures, and parallel `Holly 2.42` guide for native `640 x 480` Twin Sun Late Evening Sand Planet Bloom |
-| [Benchmarks](benchmarks.md) | Measured `Holly 2.42` CPU/GPU timings (`15.29 ms` fight pipeline, `60 FPS` showcase, `E1..E8` ALU checks) |
-| [License and Credit](license-and-credit.md) | Whole-repository-only rules, prohibited agent/human single-file copying, attribution lines, dependency terms |
+| [Setup](setup.md) | How to run the tests on a PC (`make test-host`), fetch the libraries the Dreamcast programs need (`make deps`), build the demos and hardware test programs (`make all`), and send one to a console. |
+| [Documentation](documentation.md) | How the headers in `include/hacc/` are organised, what each group is for, and how to write a short program for the chip as assembly text with `hacc_asm`. |
+| [Recommended Settings](recommended-settings.md) | The settings that are known to work on a console, and the hardware faults to steer around. |
+| [Twin Sun Bloom Guide](twin-sun-bloom-guide.md) | A worked example: the settings and steps behind the `640 x 480` desert demo with two suns and a soft glow around bright areas (bloom). |
+| [Screenshots](screenshots.md) | Pictures captured from a retail Dreamcast running the demos. |
+| [Benchmarks](benchmarks.md) | CPU and GPU times measured on a console, and the results of the hardware test programs. |
+| [License and Credit](license-and-credit.md) | What you may and may not do with HACC, the credit line your project must carry, and the terms of the libraries HACC depends on. |
 
-## Quick Links
+## What is in the repository
 
-- AI agent / automated tool map: [llms.txt](llms.txt)
-- Language & register ISA spec: [`docs/HACC_SPEC.md`](../docs/HACC_SPEC.md)
-- Hardware arithmetic laws: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)
-- Machine-readable KOSMOS Designer node catalog: [`tools/hacc_nodes.json`](../tools/hacc_nodes.json)
+All paths are from the top of the repository.
+
+| Path | What it holds |
+| --- | --- |
+| `include/hacc/hacc.h` | The one header to include. It brings in `core/`, `math/`, `effects/`, `ui/` and `graph/`. |
+| `include/hacc/core/` | Shared types, the routines that send polygons to the chip, off-screen render passes, and the assembly instruction set, including the `hacc_asm` text parser (`asm_text.h`). |
+| `include/hacc/math/` | One arithmetic operation of the chip in each header: blending, lookup tables, fog, texture sampling and others. |
+| `include/hacc/effects/` | Finished effects built from `core/` and `math/`, in three groups: `post/` (whole-screen passes), `material/` (cartoon shading and outlines) and `volume/` (clouds). |
+| `include/hacc/ui/` | The on-screen performance display that every demo shows. |
+| `include/hacc/graph/` | Descriptions of each operation as a node, with a cost estimate, for a visual node editor. |
+| `include/hacc/hybrid/` | Optional helpers that run on the SH-4 CPU for each vertex: a cartoon colour, a cloud colour and an outline push. `hacc.h` does not include them; a program that wants them includes them itself. |
+| `examples/` | Four demos for the console. |
+| `probes/` | Five test programs that check the chip's arithmetic on real hardware. |
+| `tests/` | The test that runs on a PC. |
+| `docs/language/examples/` | Sample `.hacc` shader files. They show the planned shader language. Nothing compiles them yet; the code that runs is the C in `include/hacc/`. |
+
+## Reference documents
+
+- Language and register reference: [`docs/HACC_SPEC.md`](../docs/HACC_SPEC.md)
+- The chip's arithmetic rules: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)
+- Node list for a visual editor, as JSON: [`tools/hacc_nodes.json`](../tools/hacc_nodes.json)
+- Page map for AI tools: [llms.txt](llms.txt)

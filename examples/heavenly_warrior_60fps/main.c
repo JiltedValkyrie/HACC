@@ -41,6 +41,8 @@
 #include "sh4der_netload.h"
 #endif
 #include "hacc/hacc.h"
+#include "hacc/hybrid/cel_shade_vtx.h"
+#include "hacc/hybrid/outline_extrude.h"
 
 #define SCR_W             640.0f
 #define SCR_H             480.0f
