@@ -369,10 +369,10 @@ static inline void hacc_modvol_submit_rect(pvr_list_t mod_list,
                                            float x1,
                                            float y1,
                                            float z_front) {
-    pvr_mod_hdr_t mh_other;
-    pvr_mod_hdr_t mh_last;
-    pvr_modifier_vol_t mv0;
-    pvr_modifier_vol_t mv1;
+    pvr_mod_hdr_t mh_other __attribute__((aligned(32)));
+    pvr_mod_hdr_t mh_last __attribute__((aligned(32)));
+    pvr_modifier_vol_t mv0 __attribute__((aligned(32)));
+    pvr_modifier_vol_t mv1 __attribute__((aligned(32)));
 
     pvr_mod_compile(&mh_other, mod_list, PVR_MODIFIER_OTHER_POLY, PVR_CULLING_NONE);
     pvr_mod_compile(&mh_last, mod_list, PVR_MODIFIER_INCLUDE_LAST_POLY, PVR_CULLING_NONE);
@@ -426,7 +426,7 @@ static inline void hacc_modvol_sq_rect_pcm(const pvr_poly_mod_hdr_t *hdr,
                                            float z,
                                            uint32_t argb_out,
                                            uint32_t argb_in) {
-    pvr_vertex_pcm_t v[4];
+    pvr_vertex_pcm_t v[4] __attribute__((aligned(32)));
 
     v[0].flags = PVR_CMD_VERTEX;
     v[0].x = x0;
@@ -481,7 +481,7 @@ static inline void hacc_modvol_sq_rect_tpcm(const pvr_poly_mod_hdr_t *hdr,
                                             float v1,
                                             uint32_t argb_out,
                                             uint32_t argb_in) {
-    pvr_vertex_tpcm_t v[4];
+    pvr_vertex_tpcm_t v[4] __attribute__((aligned(32)));
 
     v[0].flags = PVR_CMD_VERTEX;
     v[0].x = x0;
@@ -609,7 +609,7 @@ static inline void hacc_modvol_sq_rect_tpcm_oargb(const pvr_poly_mod_hdr_t *hdr,
                                                   uint32_t oargb_out,
                                                   uint32_t argb_in,
                                                   uint32_t oargb_in) {
-    pvr_vertex_tpcm_t v[4];
+    pvr_vertex_tpcm_t v[4] __attribute__((aligned(32)));
 
     hacc_modvol_tpcm_vtx_(&v[0], PVR_CMD_VERTEX, x0, y0, z, u0, v0,
                           argb_out, oargb_out, argb_in, oargb_in);
@@ -650,7 +650,8 @@ static inline void hacc_modvol_fill_tri_(pvr_modifier_vol_t *mv, const float *t)
  * the order pvr_modifier_vol_t uses. The first triangle follows mh_other and the last follows
  * mh_last. The triangles between them take mh_other too, because the chip keeps the last
  * header it was given. With count 1 only mh_last is sent. Each triangle is a pvr_modifier_vol_t,
- * which is 64 bytes: two 32-byte store-queue bursts. Call it inside
+ * which is 64 bytes: two 32-byte store-queue bursts. mh_other and mh_last must sit on 32 bytes,
+ * like every block sent by store queue. Call it inside
  * pvr_list_begin(PVR_LIST_OP_MOD) and pvr_list_finish(). count 0 sends nothing.
  */
 static inline void hacc_modvol_submit_tris(const pvr_mod_hdr_t *mh_other,
@@ -660,7 +661,7 @@ static inline void hacc_modvol_submit_tris(const pvr_mod_hdr_t *mh_other,
     uint32_t i;
 
     for (i = 0u; i < count; i++) {
-        pvr_modifier_vol_t mv;
+        pvr_modifier_vol_t mv __attribute__((aligned(32)));
 
         if (i == 0u && count > 1u) {
             hacc_sq_bytes_run(mh_other, sizeof(*mh_other));

@@ -167,6 +167,7 @@ static inline void hacc_ppv_pack_table(uint32_t out[HACC_LUT_SIZE],
 #include <kos.h>
 #include <sh4zam/shz_sh4zam.h>
 #include "sh4der_sqsend.h"
+#include "../../core/lib_compat.h"
 #include "../../core/sq.h"
 #include "../../math/blend_alu.h"
 
@@ -373,7 +374,9 @@ typedef struct hacc_ppv_slot {
 
 /*
  * The state of the post-process volumes. Declare it static: it holds about 15 KB. The
- * overlay's vertices go to the chip from inside it, which needs them on a multiple of 4 bytes.
+ * overlay's vertices go to the chip by store queue from inside it, so they must sit on 32
+ * bytes. Their type (ksma_sqsend_rec_t) is aligned to 32, which aligns the struct too; a static
+ * declaration keeps that, but malloc does not, so never put this struct on the heap.
  */
 typedef struct hacc_ppv {
     hacc_ppv_config_t    config;
@@ -1092,7 +1095,7 @@ static inline uint32_t hacc_ppv_emit_post(const hacc_ppv_t *ppv) {
         }
         sq = sh4der_sqsend_hdr(sq, hdr);
         sh4der_sqsend_end(sq);
-        sh4der_sqsend_bytes_run(ppv->overlay, sizeof(ppv->overlay));
+        hacc_sq_bytes_run(ppv->overlay, sizeof(ppv->overlay));
         layers++;
     }
     if (plan->bars) {

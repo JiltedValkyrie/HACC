@@ -875,6 +875,7 @@ static inline bool hacc_pbr_kind_is_opaque(hacc_pbr_layer_kind_t kind) {
 #include <kos.h>
 #include <sh4zam/shz_sh4zam.h>
 #include "sh4der_sqsend.h"
+#include "../../core/lib_compat.h"
 #include "sh4der_dense.h"
 #include "ksma_mesh_ram.h"
 #include "pom_lift.h"
@@ -1930,8 +1931,8 @@ static inline void hacc_pbr_put_(const hacc_pbr_mesh_t *inst,
                                  uint32_t skip,
                                  const hacc_pbr_bake_vtx_t *v,
                                  const hacc_pbr_slot_t *slot) {
-    const uint32_t u = ksma_float_bits(v->r->u * slot->uv_scale);
-    const uint32_t t = ksma_float_bits(v->r->v * slot->uv_scale);
+    const uint32_t u = hacc_float_bits(v->r->u * slot->uv_scale);
+    const uint32_t t = hacc_float_bits(v->r->v * slot->uv_scale);
 
     if (index == skip) {
         return;
@@ -2012,8 +2013,8 @@ static inline void hacc_pbr_fill_from_plane_(const hacc_pbr_mesh_t *inst,
             const ksma_mesh_vtx_t *r = &mesh->vtx[list[k]];
             const uint32_t at = ksma_meshr_attr_at(i);
 
-            dst[at + HACC_PBR_ATTR_U] = ksma_float_bits(r->u * slot->uv_scale);
-            dst[at + HACC_PBR_ATTR_V] = ksma_float_bits(r->v * slot->uv_scale);
+            dst[at + HACC_PBR_ATTR_U] = hacc_float_bits(r->u * slot->uv_scale);
+            dst[at + HACC_PBR_ATTR_V] = hacc_float_bits(r->v * slot->uv_scale);
             dst[at + HACC_PBR_ATTR_ARGB] = slot->argb;
             dst[at + HACC_PBR_ATTR_OARGB] = slot->oargb;
             i++;
@@ -2189,9 +2190,9 @@ static inline void hacc_pbr_pom_shadow_update_(hacc_pbr_mesh_t *inst,
         const float angle = (float)(w & HACC_PBR_WORD_DIR_MASK) * HACC_PBR_WORD_DIR_STEP;
         const shz_sincos_t dir = shz_sincosf(angle);
         const uint32_t at = ksma_meshr_attr_at(i);
-        const uint32_t u = ksma_float_bits(ksma_bits_float(cut->w[at + HACC_PBR_ATTR_U]) +
+        const uint32_t u = hacc_float_bits(ksma_bits_float(cut->w[at + HACC_PBR_ATTR_U]) +
                                            reach * dir.cos);
-        const uint32_t v = ksma_float_bits(ksma_bits_float(cut->w[at + HACC_PBR_ATTR_V]) +
+        const uint32_t v = hacc_float_bits(ksma_bits_float(cut->w[at + HACC_PBR_ATTR_V]) +
                                            reach * dir.sin);
         uint32_t shadow;
 
@@ -2282,8 +2283,8 @@ static inline void hacc_pbr_cells_shadow_update_(hacc_pbr_mesh_t *inst) {
             float dv;
 
             hacc_pbr_shadow_shift_(inst, shadow, geo->src[i], &du, &dv);
-            w[at + HACC_PBR_ATTR_U] = ksma_float_bits(geo->base_uv[2u * i] + du);
-            w[at + HACC_PBR_ATTR_V] = ksma_float_bits(geo->base_uv[2u * i + 1u] + dv);
+            w[at + HACC_PBR_ATTR_U] = hacc_float_bits(geo->base_uv[2u * i] + du);
+            w[at + HACC_PBR_ATTR_V] = hacc_float_bits(geo->base_uv[2u * i + 1u] + dv);
         }
     }
 }
@@ -2474,7 +2475,7 @@ static inline void hacc_pbr_cell_put_(const hacc_pbr_mesh_t *inst,
                                       uint32_t src) {
     const uint32_t *w = &hacc_pbr_stream_(inst, whole)->w[ksma_meshr_attr_at(src)];
 
-    ksma_meshr_put(out, i, pos.x, pos.y, pos.z, last, ksma_float_bits(u), ksma_float_bits(v),
+    ksma_meshr_put(out, i, pos.x, pos.y, pos.z, last, hacc_float_bits(u), hacc_float_bits(v),
                    w[HACC_PBR_ATTR_ARGB], w[HACC_PBR_ATTR_OARGB]);
 }
 
