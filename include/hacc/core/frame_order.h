@@ -74,6 +74,7 @@ static inline void *hacc_ram_list_reserve(hacc_ram_list_t *list, uint32_t count)
 #include <kos.h>
 #include "sh4der_pvrx.h"
 #include "sh4der_sqsend.h"
+#include "lib_compat.h"
 
 /*
  * Send the list's records to the TA in one burst through the store queues. Call it between
@@ -81,7 +82,7 @@ static inline void *hacc_ram_list_reserve(hacc_ram_list_t *list, uint32_t count)
  */
 static inline void hacc_ram_list_send(const hacc_ram_list_t *list) {
     if (list->used > 0u) {
-        sh4der_sqsend_bytes_run(list->data, list->used);
+        hacc_sq_bytes_run(list->data, list->used);
     }
 }
 

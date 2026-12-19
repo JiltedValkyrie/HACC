@@ -51,7 +51,7 @@
 #include <dc/vblank.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include "ksma_cdefs.h"
+#include "../../core/lib_compat.h"
 #include "../../core/impulse.h"
 #include "../../core/sq.h"
 
@@ -323,9 +323,9 @@ static inline bool hacc_bloomret_reserve_(hacc_bloomret_t *fx) {
 
 /* One vertex of the background polygon. */
 static inline void hacc_bloomret_bg_vertex_(volatile uint32_t *w, float x, float y) {
-    w[0] = ksma_float_bits(x);
-    w[1] = ksma_float_bits(y);
-    w[2] = ksma_float_bits(HACC_BLOOMRET_BG_VERTEX_Z);
+    w[0] = hacc_float_bits(x);
+    w[1] = hacc_float_bits(y);
+    w[2] = hacc_float_bits(HACC_BLOOMRET_BG_VERTEX_Z);
     w[3] = 0u;
 }
 
@@ -415,7 +415,7 @@ static inline bool hacc_bloomret_build_kick_(hacc_bloomret_t *fx, uint32_t p) {
     k->fb_cfg2 = HACC_IMPULSE_CFG2_565;
     k->bg_cfg = HACC_BLOOMRET_BG_SKIP1 |
                 ((fx->base + HACC_BLOOMRET_BG_OFF - fx->param_base) << 1);
-    k->bg_z = ksma_float_bits(HACC_BLOOMRET_BG_PLANE_Z);
+    k->bg_z = hacc_float_bits(HACC_BLOOMRET_BG_PLANE_Z);
     return true;
 }
 
@@ -601,8 +601,8 @@ static inline bool hacc_bloomret_slot_ok_(hacc_bloomret_t *fx,
                                           const uint32_t pos[]) {
     const uint32_t xs[HACC_BLOOMRET_CORNERS] = { 0u, 1u, 0u, 1u };
     const uint32_t ys[HACC_BLOOMRET_CORNERS] = { 0u, 0u, 1u, 1u };
-    const uint32_t w_bits = ksma_float_bits((float)fx->pass[0].w);
-    const uint32_t h_bits = ksma_float_bits((float)fx->pass[0].h);
+    const uint32_t w_bits = hacc_float_bits((float)fx->pass[0].w);
+    const uint32_t h_bits = hacc_float_bits((float)fx->pass[0].h);
     const uint32_t rec = d->first + s * d->stride;
     uint32_t c;
     uint32_t i;
@@ -683,7 +683,7 @@ static inline bool hacc_bloomret_find_discs_(hacc_bloomret_t *fx, uint32_t used)
         return hacc_bloomret_fail_(fx, HACC_BLOOMRET_FAIL_MARK_HDR, d->hdr_words, vtx0, 0u);
     }
     d->first = vtx0 - d->hdr_words * 4u;
-    d->z_bits = ksma_float_bits(HACC_BLOOMRET_CAPTURE_Z);
+    d->z_bits = hacc_float_bits(HACC_BLOOMRET_CAPTURE_Z);
     for (i = 0u; i < d->hdr_words; i++) {
         d->hdr[i] = *hacc_bloomret_vram32_(fx->base + d->first + i * 4u);
     }
@@ -985,8 +985,8 @@ static inline void hacc_bloomret_sq_put_(hacc_bloomret_sq_writer_t *wr, uint32_t
 static inline void hacc_bloomret_put_vtx_(hacc_bloomret_sq_writer_t *wr,
                                           const hacc_bloomret_disc_layout_t *d, float x,
                                           float y, uint32_t argb) {
-    hacc_bloomret_sq_put_(wr, ksma_float_bits(x));
-    hacc_bloomret_sq_put_(wr, ksma_float_bits(y));
+    hacc_bloomret_sq_put_(wr, hacc_float_bits(x));
+    hacc_bloomret_sq_put_(wr, hacc_float_bits(y));
     hacc_bloomret_sq_put_(wr, d->z_bits);
     hacc_bloomret_sq_put_(wr, argb);
 }

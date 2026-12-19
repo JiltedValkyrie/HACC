@@ -25,11 +25,20 @@
 #include <kos.h>
 #include <arch/timer.h>
 #include <dc/asic.h>
-#include "sh4der_reset.h"
 #include "sh4der_pvrx.h"
 #include "sh4der_netload.h"
-#include "hacc/hacc.h"
+#include "hacc/core/types.h"
+#include "hacc/core/sq.h"
+#include "hacc/core/pass.h"
 #include "hacc/effects/post/bloom_retained.h"
+
+/* The reset combo handler exists only in newer SH4DER-PVR; older pins build without it. */
+#if __has_include("sh4der_reset.h")
+#include "sh4der_reset.h"
+#define PROBE_RESET_INSTALL() sh4der_reset_install()
+#else
+#define PROBE_RESET_INSTALL() ((void)0)
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -835,7 +844,7 @@ int main(void) {
     };
     bool started = false;
 
-    sh4der_reset_install();
+    PROBE_RESET_INSTALL();
     pvr_init(&params);
     sh4der_netshot_files(SHOT_PREFIX);
     compile_load_hdr();

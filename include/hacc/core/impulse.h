@@ -102,6 +102,7 @@ static inline uint8_t hacc_impulse_modvol_select_u8(uint8_t outside_val,
 #include <arch/timer.h>
 #include <dc/asic.h>
 #include "sq.h"
+#include "lib_compat.h"
 #include "pass.h"
 #include "sh4der_pvrx.h"
 #include "sh4der_tilecut.h"
@@ -410,10 +411,10 @@ static inline void hacc_modvol_submit_rect(pvr_list_t mod_list,
     mv1.d5 = 0u;
     mv1.d6 = 0u;
 
-    sh4der_sqsend_bytes_run(&mh_other, sizeof(mh_other));
-    sh4der_sqsend_bytes_run(&mv0, sizeof(mv0));
-    sh4der_sqsend_bytes_run(&mh_last, sizeof(mh_last));
-    sh4der_sqsend_bytes_run(&mv1, sizeof(mv1));
+    hacc_sq_bytes_run(&mh_other, sizeof(mh_other));
+    hacc_sq_bytes_run(&mv0, sizeof(mv0));
+    hacc_sq_bytes_run(&mh_last, sizeof(mh_last));
+    hacc_sq_bytes_run(&mv1, sizeof(mv1));
 }
 
 /* Submit an untextured 2-parameter modifier-affected quad via store queues. */
@@ -463,8 +464,8 @@ static inline void hacc_modvol_sq_rect_pcm(const pvr_poly_mod_hdr_t *hdr,
     v[3].d1 = 0u;
     v[3].d2 = 0u;
 
-    sh4der_sqsend_bytes_run(hdr, sizeof(*hdr));
-    sh4der_sqsend_bytes_run(v, sizeof(v));
+    hacc_sq_bytes_run(hdr, sizeof(*hdr));
+    hacc_sq_bytes_run(v, sizeof(v));
 }
 
 /* Submit a textured 2-parameter modifier-affected quad via store queues. */
@@ -550,8 +551,8 @@ static inline void hacc_modvol_sq_rect_tpcm(const pvr_poly_mod_hdr_t *hdr,
     v[3].d3 = 0u;
     v[3].d4 = 0u;
 
-    sh4der_sqsend_bytes_run(hdr, sizeof(*hdr));
-    sh4der_sqsend_bytes_run(v, sizeof(v));
+    hacc_sq_bytes_run(hdr, sizeof(*hdr));
+    hacc_sq_bytes_run(v, sizeof(v));
 }
 
 /*
@@ -619,8 +620,8 @@ static inline void hacc_modvol_sq_rect_tpcm_oargb(const pvr_poly_mod_hdr_t *hdr,
     hacc_modvol_tpcm_vtx_(&v[3], PVR_CMD_VERTEX_EOL, x1, y1, z, u1, v1,
                           argb_out, oargb_out, argb_in, oargb_in);
 
-    sh4der_sqsend_bytes_run(hdr, sizeof(*hdr));
-    sh4der_sqsend_bytes_run(v, sizeof(v));
+    hacc_sq_bytes_run(hdr, sizeof(*hdr));
+    hacc_sq_bytes_run(v, sizeof(v));
 }
 
 /* Copy one HACC_MODVOL_TRI_FLOATS triangle into a modifier-volume record. */
@@ -662,13 +663,13 @@ static inline void hacc_modvol_submit_tris(const pvr_mod_hdr_t *mh_other,
         pvr_modifier_vol_t mv;
 
         if (i == 0u && count > 1u) {
-            sh4der_sqsend_bytes_run(mh_other, sizeof(*mh_other));
+            hacc_sq_bytes_run(mh_other, sizeof(*mh_other));
         }
         if (i + 1u == count) {
-            sh4der_sqsend_bytes_run(mh_last, sizeof(*mh_last));
+            hacc_sq_bytes_run(mh_last, sizeof(*mh_last));
         }
         hacc_modvol_fill_tri_(&mv, &tris[i * HACC_MODVOL_TRI_FLOATS]);
-        sh4der_sqsend_bytes_run(&mv, sizeof(mv));
+        hacc_sq_bytes_run(&mv, sizeof(mv));
     }
 }
 #endif
