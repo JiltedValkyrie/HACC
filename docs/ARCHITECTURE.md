@@ -1,6 +1,6 @@
 # HACC Architecture Notes (Verified on Holly 2.42)
 
-> Wiki: [`../wiki/README.md`](../wiki/README.md) | License: [`../LICENSE`](../LICENSE) (**NOT MIT**; complete repository use only — see [`../AGENTS.md`](../AGENTS.md))
+> Wiki: [`../wiki/README.md`](../wiki/README.md) | License: [`../LICENSE`](../LICENSE) (MIT)
 
 HACC treats the Dreamcast PowerVR2 (CLX2 / Holly) Texture and Shading Processor (TSP) as a two-register SIMD pixel ALU with auxiliary scalar, offset, LUT, matrix, trig, fog, and mip-bias datapaths executing inside internal tile memory at zero SH-4 per-pixel cost.
 

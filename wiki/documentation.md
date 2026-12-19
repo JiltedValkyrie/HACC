@@ -52,7 +52,7 @@ HACC's documents describe the chip as if it had registers, because that makes a 
 | `%r2`..`%r5` | Virtual registers: textures in video memory that a scene is rendered into, then sampled by a later layer | 16-bit colour (RGB565) | `hacc_vreg_alloc`, `hacc_impulse_kick_rtt` in `core/impulse.h` |
 | `%a0`, `%a1` | The alpha channel of `%r0` and of `%r1`. Each can hold one extra 8-bit value per pixel, used as a blend weight | 8 bits | `hacc_math_alpha_lerp_col_r0`, `hacc_math_alpha_lerp_acc2_r0` |
 | `%o` | The offset colour of a polygon. The chip computes `clamp(texture * colour + offset)` in one layer | 8 bits each for alpha, red, green, blue | `hacc_sq_rect_oargb`, `hacc_fma_compile_hdr` |
-| `%c` | The chip's colour clamp: a lowest and a highest colour applied to every pixel. With the lowest set above the highest it acts as a threshold | Two colours | `hacc_clamp_step_set`, `hacc_clamp_open` in `math/compare.h` |
+| `%c` | The chip's colour clamp: a lowest and a highest colour applied to every pixel. With the lowest set above the highest it acts as a threshold | Two colours | `hacc_clamp_step_set`, `hacc_clamp_open` in `math/compare.h`. The chip reads the clamp when it renders a scene, not when polygons are sent, so keep it set until that render has finished (after `hacc_rtt_end`) and open it only then. The thermal effect sets it in `hacc_fx_thermal_emit`; call `hacc_fx_thermal_end` after the render to open it |
 | `%pal[0..3]` | Four palette banks. A palette bank is a table of 256 colours; an 8-bit texture drawn through it replaces each value by the table entry, which gives any one-input function such as divide, square root or a tone curve | 4 tables of 256 colours | `hacc_lut_fill_*`, `hacc_lut_upload_bank` in `math/lut_pal.h` |
 | `%fog[0..127]` | The chip's fog table: 128 entries that mix each pixel towards a fog colour by its depth | 128 values | `hacc_fog_fill_ramp`, `hacc_fog_upload_ramp` in `math/fog_ramp.h` |
 | `%z` | The depth of each pixel. The chip tests against it but a layer cannot read it as a colour | One value per pixel | Depth settings of the polygon header |
@@ -137,4 +137,4 @@ Each node lists its input and output pins with their types (`float`, `vec2`, `ve
 
 ## Licence
 
-HACC is not MIT licensed, and it may only be used as the whole repository with its notices kept. Read [License & Credit](license-and-credit.md) before you use any part of it.
+HACC is MIT licensed. [License & Credit](license-and-credit.md) has the credit line to add to your project.

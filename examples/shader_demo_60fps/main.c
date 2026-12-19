@@ -2,13 +2,7 @@
  * HACC (Holly ACC2): Locked 60 FPS single-view 3D scene + 4 PVR2 shaders
  *
  * File: examples/shader_demo_60fps/main.c
- * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
- * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
- *
- * NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
- * routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
- * intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
- * attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+ * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  */
 
 #include <kos.h>
@@ -462,6 +456,10 @@ static void render_post_rtt(enum demo_mode mode, uint32_t *cpu_us_out, uint32_t 
                              CLAMP_THERM_LO, CLAMP_THERM_HI, COL_BRIGHT_THR);
     }
     hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
+    if (mode == MODE_THERMAL) {
+        /* The render has finished, so the clamp the thermal pass set can be opened. */
+        hacc_fx_thermal_end();
+    }
 }
 
 /*
@@ -613,7 +611,10 @@ static uint32_t read_ctrl_mask(void) {
 }
 
 #ifdef HACC_NETSHOT_PREFIX
-/* Render mode for a few frames at the fixed shot angle, then save a screenshot as name. */
+/*
+ * Render mode for a few frames at the fixed shot angle, then save a screenshot as name. The
+ * HUD average is restarted first, so the figures in the picture come from this mode only.
+ */
 static void snap_full_mode(enum demo_mode mode, const char *name) {
     uint32_t i;
     uint32_t c1 = 0u;
@@ -624,6 +625,7 @@ static void snap_full_mode(enum demo_mode mode, const char *name) {
     uint32_t g3 = 0u;
     const uint32_t fps10 = estimate_fps_x10(timings[mode].gpu_us);
 
+    hacc_hud_restart_average(&perf_hud);
     for (i = 0u; i < FULL_WAIT_FRAMES; i++) {
         render_scene_rtt(SHOT_ANGLE, &c1, &g1);
         if (mode != MODE_RAW) {

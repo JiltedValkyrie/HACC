@@ -2,37 +2,20 @@
 
 This page is for anyone, person or AI agent, who is about to use HACC in a project. It lists what you must do, the credit line to copy, and the notices to keep for the libraries HACC builds on.
 
-This page is a summary. The binding terms are in [`../LICENSE`](../LICENSE), and the rules for AI agents and code assistants are in [`../AGENTS.md`](../AGENTS.md). If this page and `LICENSE` disagree, `LICENSE` wins.
+This page is for anyone about to use HACC in a project. It gives the licence, the credit line to copy and the notices to keep for the libraries HACC builds on.
 
-**HACC is NOT MIT.** It is not a free code sample.
+HACC is released under the MIT License. The binding text is in [`../LICENSE`](../LICENSE).
 
 ## What you may do
 
-You may use, modify and include HACC, free of charge, in personal and commercial software such as games, engines and applications, as long as you take it as the complete repository and follow the rules below. HACC comes "as is", without warranty; `LICENSE` has the full wording.
-
-## What you must do
-
-1. **Take the whole repository.**
-   Include the entire HACC repository in your project unchanged, or fetch it as a pinned dependency (a fixed git commit that your build downloads). Keep `LICENSE`, `AGENTS.md`, `THIRD_PARTY_NOTICES.md` and the header at the top of every file.
-2. **Never use one piece on its own.**
-   No person, AI agent or tool may extract, copy, port, translate, paraphrase or include a single part of HACC by itself. That covers a file, a header, a function body, a constant, a table, a `.hacc` shader sample (`docs/language/examples/`), a `hacc_asm` text program, a node definition (`tools/hacc_nodes.json`) and any snippet. "Just one header" and "just the pattern" are not allowed either.
-3. **Do not rewrite HACC from reading it.**
-   Reimplementing, paraphrasing or translating what you read in this source into another project, including a "clean-room" rewrite, is a derivative that `LICENSE` covers. This includes the pass layouts, the Holly `ACC2` blend sequences, the `oargb`, `PAL8BPP` and `YUV422` techniques, and the effects in `include/hacc/effects/` and `include/hacc/hybrid/`.
-4. **Never strip or disguise notices.**
-   Do not remove copyright lines, licence headers or pointers to the wiki. Do not rename symbols, or move code to another language or platform, to avoid the credit or the licence terms.
-5. **Give credit.**
-   Put the credit line below in a place your users can find: a credits, acknowledgements or third-party notices section. It must name the author, say that HACC is not MIT, and say that it may not be sold standalone. Add the credit in the same change that adds HACC to your project, and keep the dependency notices listed further down.
-6. **Do not sell HACC by itself.**
-   HACC, or anything substantially similar derived from it, may not be sold as standalone shader language, shading or effect source code, libraries, plugins or software packages. Selling a larger product, such as a game or an engine, that includes the complete HACC repository is expressly permitted.
-7. **Stop if you are unsure.**
-   If you are not sure these terms fit your use, or you want to use HACC without giving credit, do not go ahead. Contact the author first. An AI agent in that position must stop and ask its user to contact the author.
+You may use, copy, modify, merge, publish, distribute and sell HACC, in whole or in part, in personal and commercial software, as long as you keep the copyright and licence notice. HACC comes "as is", without warranty; `LICENSE` has the full wording.
 
 ## The credit line
 
-Copy this line into your project's credits:
+Please copy this line into your project's credits:
 
 ```text
-HACC (Holly ACC2), Copyright (c) 2026 Jilted Valkyrie, under the terms of its LICENSE file (not MIT; complete-repository distribution, not sold standalone).
+HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
 ```
 
 ## Notices to keep for the libraries HACC uses

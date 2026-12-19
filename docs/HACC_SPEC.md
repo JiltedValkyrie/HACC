@@ -1,17 +1,17 @@
 # HACC Language & Architecture Specification
 
-> Wiki: [`../wiki/README.md`](../wiki/README.md) | License: [`../LICENSE`](../LICENSE) (**NOT MIT**; complete repository use only, see [`../AGENTS.md`](../AGENTS.md))
+> Wiki: [`../wiki/README.md`](../wiki/README.md) | License: [`../LICENSE`](../LICENSE) (MIT)
 
-HACC (Holly ACC2) is a layered pixel-shader language, inline bare-metal assembly syntax, and visual node-graph compiler target for the **Sega Dreamcast PowerVR2 (CLX2 / Holly)** GPU.
+HACC (Holly ACC2) is a layered C header library that makes the **Sega Dreamcast PowerVR2 (CLX2 / Holly)** GPU do per-pixel arithmetic, with an assembly text syntax for writing pixel programs. This page specifies its layers, its registers and its mnemonics. A shader language (`.hacc` files) and a visual node graph are planned; section 4 says what exists of them today.
 
 ## 1. Architectural Rules (No Monoliths)
 
 Every header in `include/hacc/` belongs strictly to one layer:
 
 1. **`core/`**: Types, register masks, store-queue (`SQ`) packet emitters, bare-metal HACC-ASM opcodes, tilecut RTT pass boundaries (`pass.h`), and the Impulse Engine (`impulse.h`: bare-metal `PVR_ISP_START` micro-kick virtual register bank `R2..R5` and modifier-volume 2-parameter branching). Never depends on `math/` or `effects/`.
-2. **`math/`**: Atomic Holly ALU operations (`blend_alu.h`, `lut_pal.h`, `yuv_signed.h`, `trig_bump.h`, `fog_ramp.h`, `mip_blur.h`, `compare.h`, `sample.h`). Every visual math node in **KOSMOS Designer** maps 1-to-1 to a function here.
+2. **`math/`**: Atomic Holly ALU operations (`blend_alu.h`, `lut_pal.h`, `yuv_signed.h`, `trig_bump.h`, `fog_ramp.h`, `mip_blur.h`, `compare.h`, `sample.h`). Each arithmetic node in the node catalogue (`tools/hacc_nodes.json`) names the header here that implements it.
 3. **`effects/`**: Composable Unreal-style **Material Functions** (`effects/post/` for full-screen passes: `cel_ink.h`, `bloom_wide.h`, `neon_edge.h`, `thermal.h`; `effects/volume/vol_cloud.h`; `effects/material/` for toon shading on the graphics chip: the palette-ramp shader in `cel_shade.h` and the ink-hull polygon headers in `cel_outline.h`) built from `core/` and `math/` primitives.
-4. **`graph/`**: Visual graph descriptors (`node_meta.h`), pin types, and live GPU layer/microsecond budget estimators for **KOSMOS Designer**.
+4. **`graph/`**: Node descriptions (`node_meta.h`), pin types, and `hacc_graph_estimate_us`, which estimates the layers and GPU time of a list of nodes. The estimate is a planning figure, not a measurement.
 5. **`hybrid/`** (optional): Helpers that run on the SH-4 once for each vertex or each draw, never for each pixel. `cel_shade_vtx.h` gives a vertex its three-band toon colour (`hacc_cel_shade_rgb`, `hacc_cel_palette_t`), `cloud_lobe_vtx.h` colours a vertex of a cloud built from shaded lobes (`hacc_fx_vol_cloud_shade_lobe_vtx`, `hacc_cloud_ramp_t`), and `outline_extrude.h` pushes a vertex out along its normal to build an ink hull (`hacc_outline_extrude_vtx`). `hacc/hacc.h` does not include this layer and nothing in `core/`, `math/`, `effects/` or `graph/` depends on it: include the header you want yourself, for example `#include "hacc/hybrid/cel_shade_vtx.h"`.
 
 All per-pixel work runs on the graphics chip through `core/`, `math/` and `effects/`. The SH-4 only prepares vertices and draws, and `hybrid/` is where HACC's own helpers for that live.
@@ -47,7 +47,7 @@ Exact Holly TSP arithmetic:
 
 ## 3. Bare-Metal HACC-ASM & Impulse Engine Syntax
 
-HACC supports GLSL-like `.hacc` surface expressions alongside inline bare-metal `hacc_asm(...)` blocks inspired by NVIDIA PTX inline assembly. `hacc_asm` (`include/hacc/core/asm_text.h`) reads the assembly text once, at load time, and builds a `hacc_asm_insn_t` program. The program then runs every frame with `hacc_asm_exec_quad` or `hacc_asm_emit_quad`, so no text is parsed in the frame loop.
+Pixel programs can be written as assembly text, in a syntax inspired by NVIDIA PTX inline assembly. `hacc_asm` (`include/hacc/core/asm_text.h`) reads the assembly text once, at load time, and builds a `hacc_asm_insn_t` program. The program then runs every frame with `hacc_asm_exec_quad` or `hacc_asm_emit_quad`, so no text is parsed in the frame loop.
 
 ```c
 hacc_asm_prog_t prog;
@@ -59,8 +59,7 @@ if (!hacc_asm("mov.r0    %r0, %1;"
               &prog,
               HACC_ASM_IN_TEX(texA, PVR_TXRFMT_RGB565), HACC_ASM_IN_C(gain),
               HACC_ASM_IN_O(bias), HACC_ASM_IN_TEX(texB, 0))) {
-    printf("%lu:%lu: %s
-", (unsigned long)prog.err.line,
+    printf("%lu:%lu: %s\n", (unsigned long)prog.err.line,
            (unsigned long)prog.err.col, prog.err.msg);
 }
 
@@ -147,11 +146,37 @@ The mnemonics below name operations that are C calls, not instructions in a `hac
 | `swap.pal bank, tbl` | Hot-swap `PAL8BPP` CRAM LUT bank between kicks | `hacc_lut_upload_bank` (`PVR_PALETTE_TABLE_BASE`) |
 | `swap.shadow en, s` | Hot-swap `PVR_CHEAP_SHADOW` multiplier between kicks | `hacc_impulse_set_cheap_shadow` |
 
-## 4. KOSMOS Designer Visual Graph Rules
+## 4. Node Catalogue and Planned Graph Compiler
 
-1. Every `.hacc` file or KOSMOS Designer node graph lowers **at build time** to a flat sequence of `include/hacc/` calls or `hacc_asm_insn_t` packets, with zero runtime parser or bytecode overhead in the game loop.
-2. **6-Register Allocation:** The graph compiler assigns the active chain to `%r0`, parallel sub-branches to `%r1` (`ACC2`), independent scalar weights and masks to `%a0`/`%a1`, constant scale-bias to `%o`, hardware `if/else` selects to `%m`, and multi-stage intermediates (clean scene buffer in `%r2`, depth/blur/Sobel/threshold/DoF passes in `%r3..%r5`) to the `hacc_vreg_t` bank.
-3. **Material Functions:** `effects/` headers expose fixed pin contracts (matching `tools/hacc_nodes.json`) so artists wire effects visually in KOSMOS Designer just like Unreal Engine 5 Material Functions, while programmers can drop into a `CustomHaccAsm` node anywhere.
+This section separates what the repository holds today from what is planned.
+
+What exists today:
+
+| Part | Where | What it is |
+| --- | --- | --- |
+| Node catalogue | `tools/hacc_nodes.json` | 26 node descriptions for a visual graph editor called KOSMOS Designer. Each node lists its pins and their types, the header that implements it, the registers it uses, how many layers it draws and whether it needs its own render-to-texture pass. No tool in this repository reads the file |
+| Node descriptions in C | `include/hacc/graph/node_meta.h` | `hacc_node_desc_t`, and `hacc_graph_estimate_us`, which adds up the layers and render-to-texture passes of a list of nodes and estimates their GPU time |
+| Effects with fixed inputs and outputs | `include/hacc/effects/` | Each effect has an `init` call and an `emit` call with a fixed argument list. The effect nodes in the catalogue (`MF_CelInk`, `MF_VolumetricCloud`, `MF_NeonEdge`, `MF_ThermalBloom`, `MF_WideCinemaBloom`) describe those same inputs and outputs as pins |
+| Assembly text | `include/hacc/core/asm_text.h` | `hacc_asm` parses a text program once at load time (section 3). The catalogue's `CustomHaccAsm` node holds such a text program |
+| Sample shader files | `docs/language/examples/` | Three `.hacc` files that show the planned shader language |
+
+What is planned and not in this repository:
+
+- **A compiler for `.hacc` files and node graphs.** Nothing here turns a `.hacc` file or a node graph into C calls or into a `hacc_asm_insn_t` program. To use HACC today you call the functions in `include/hacc/` or write assembly text.
+- **The editor.** KOSMOS Designer is not part of this repository, so effects cannot be wired visually with what is here.
+- **Automatic register allocation.** No tool assigns registers. The roles below are the convention the headers and demos follow by hand, and the one a graph compiler is meant to follow.
+
+Register roles, by convention:
+
+| Register | Used for |
+| --- | --- |
+| `%r0` | The main chain of operations |
+| `%r1` (`ACC2`) | A second branch worked out alongside the main chain |
+| `%a0`, `%a1` | Scalar weights and masks |
+| `%o` | A constant scale and offset |
+| `%m` | A per-pixel choice between two values |
+| `%r2` | A clean copy of the scene |
+| `%r3..%r5` | Intermediate results of multi-stage effects, such as depth, blur, edge and threshold passes |
 
 ## 5. Silicon Boundaries
 

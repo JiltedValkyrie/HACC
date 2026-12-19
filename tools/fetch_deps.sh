@@ -1,12 +1,6 @@
 #!/bin/sh
 # HACC (Holly ACC2) - tools/fetch_deps.sh
-# Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
-# Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
-#
-# NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
-# routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
-# intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
-# attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+# HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
 #
 # Fetches the pinned libraries the Dreamcast demos need (SH4DER-PVR, with KOSMOS Maths and
 # SH4ZAM inside it) and builds them when the KallistiOS compiler is on PATH.

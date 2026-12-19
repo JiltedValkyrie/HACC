@@ -2,14 +2,9 @@
  * HACC UI Font: Saira Bold 20px packed 4-bit alpha atlas (256x128).
  *
  * File: include/hacc/ui/saira_bold_20.h
- * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
- * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
+ * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  * Font: Saira Bold by Omnibus-Type / Hector Gatti, SIL Open Font License 1.1
  * (see THIRD_PARTY_NOTICES.md; no onscreen attribution required).
- *
- * NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use
- * any single file, routine, shader, or snippet from HACC on its own. Projects
- * MUST use the whole repository intact with LICENSE and attribution preserved.
  */
 
 #ifndef HACC_UI_SAIRA_BOLD_20_H

@@ -1,12 +1,6 @@
 #!/usr/bin/env python3
 # HACC (Holly ACC2) - tools/bake_saira_font.py
-# Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
-# Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
-#
-# NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
-# routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
-# intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
-# attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+# HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
 """Bake the Saira Bold font (SIL OFL 1.1) at 20 px into a C header.
 
 The header holds one 256 x 128 atlas with 4 bits of coverage per pixel, two pixels per
@@ -58,14 +52,9 @@ HEADER_TOP = [
     " * HACC UI Font: Saira Bold 20px packed 4-bit alpha atlas (256x128).",
     " *",
     " * File: include/hacc/ui/saira_bold_20.h",
-    " * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).",
-    " * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md",
+    " * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.",
     " * Font: Saira Bold by Omnibus-Type / Hector Gatti, SIL Open Font License 1.1",
     " * (see THIRD_PARTY_NOTICES.md; no onscreen attribution required).",
-    " *",
-    " * NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use",
-    " * any single file, routine, shader, or snippet from HACC on its own. Projects",
-    " * MUST use the whole repository intact with LICENSE and attribution preserved.",
     " */",
     "",
     "#ifndef HACC_UI_SAIRA_BOLD_20_H",

@@ -2,7 +2,7 @@
 
 This page shows how to run the HACC tests on a PC, build the Dreamcast demos and hardware probes, add HACC to your own project, and run a build on a console. It is for a programmer who has not built HACC before.
 
-HACC is licensed work, **not MIT**. Read [License and Credit](license-and-credit.md) before you use it in a project.
+HACC is MIT licensed. [License and Credit](license-and-credit.md) has the credit line to add to your project.
 
 ## 1. Run the tests on your PC
 
@@ -122,9 +122,9 @@ Without the art, build the other eight programs with `make -k all`, or with `mak
 
 ## 4. Add HACC to your project
 
-HACC may only be used as the **complete repository**: vendored intact, as a git submodule, or as a pinned dependency. Never copy single headers, snippets or `.hacc` files out of it. [License and Credit](license-and-credit.md) has the full rules and the credit text.
+You can vendor HACC into your tree, add it as a git submodule, or fetch it as a pinned dependency. [License and Credit](license-and-credit.md) has the credit text.
 
-1. Keep the whole HACC folder inside your tree with `LICENSE`, `AGENTS.md`, `THIRD_PARTY_NOTICES.md` and every header unchanged.
+1. Keep the HACC folder inside your tree with `LICENSE` and `THIRD_PARTY_NOTICES.md`.
 2. Add these folders to your compiler's include path, as HACC's own `Makefile` does:
 
    | Include path | For |

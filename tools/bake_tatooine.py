@@ -1,12 +1,6 @@
 #!/usr/bin/env python3
 # HACC (Holly ACC2) - tools/bake_tatooine.py
-# Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
-# Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
-#
-# NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
-# routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
-# intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
-# attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+# HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
 """Build-time baker for the Tatooine demo (examples/tatooine_bloom_640).
 
 Reads the desert building pack (one OBJ file and its PBR textures) and writes one C header

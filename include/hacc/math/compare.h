@@ -2,13 +2,7 @@
  * HACC Math: Hardware PVR_COLOR_CLAMP step comparator (when lo > hi per channel).
  *
  * File: include/hacc/math/compare.h
- * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
- * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
- *
- * NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
- * routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
- * intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
- * attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+ * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  */
 
 #ifndef HACC_MATH_COMPARE_H
@@ -40,7 +34,8 @@ static inline uint32_t hacc_clamp_step_ref_u8(uint8_t c, uint8_t lo, uint8_t hi)
 
 /*
  * Set the colour clamp registers. Polygons whose header has colour clamp enabled are clamped
- * per channel to lo_rgb..hi_rgb from the next rendered frame.
+ * per channel to lo_rgb..hi_rgb. The chip reads these registers when it renders a scene, not
+ * when polygons are queued, so keep them set until that render has finished.
  */
 static inline void hacc_clamp_step_set(uint32_t lo_rgb, uint32_t hi_rgb) {
     PVR_SET(PVR_COLOR_CLAMP_MIN, lo_rgb);

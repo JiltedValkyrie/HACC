@@ -10,13 +10,7 @@
  * E8: MIP-map bias (d_adjust) variable blur / mip level selection
  *
  * File: probes/04_alu_extended/main.c
- * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
- * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
- *
- * NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
- * routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
- * intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
- * attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+ * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  */
 
 #include <kos.h>

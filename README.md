@@ -4,7 +4,7 @@ HACC is a C header library that makes the **Sega Dreamcast** graphics chip do pe
 
 The Dreamcast's graphics chip is the PowerVR2 (also called CLX2 or Holly; this page calls it the PVR). It has no programmable shaders. It does have a blender that combines each new polygon layer with what is already in the tile it is drawing, and it has two places to keep that running result: the main accumulation buffer and a second one, which the hardware calls `ACC2`. HACC treats those two buffers as two registers, `%r0` and `%r1`, and each blended layer as one instruction: load, multiply, add, subtract, invert. Stacking layers builds a small program that runs for every pixel, inside the chip, with no per-pixel work on the CPU.
 
-**HACC is NOT MIT.** It may only be used as a whole repository. Read [License, usage and protections](#license-usage--protections) before you use any of it.
+HACC is MIT licensed. See [License and credit](#license-and-credit) for the credit line and the notices of the libraries it uses.
 
 ## What is in the repository
 
@@ -135,11 +135,11 @@ Outside `include/`:
 | [Twin Sun bloom guide](wiki/twin-sun-bloom-guide.md) | Settings and pitfalls for the 640 x 480 desert scene with bloom |
 | [Benchmarks](wiki/benchmarks.md) | Timings and frame rates measured on a console |
 | [Screenshots](wiki/screenshots.md) | Pictures captured from a console |
-| [License and credit](wiki/license-and-credit.md) | The whole-repository rule, the credit line and the terms of the libraries HACC uses |
+| [License and credit](wiki/license-and-credit.md) | The MIT licence, the credit line and the terms of the libraries HACC uses |
 
 ## Measured on a console
 
-The figures in this section were measured on a retail Dreamcast (chip revision Holly 2.42). They were taken on earlier builds of the programs; [Benchmarks](wiki/benchmarks.md) has more figures and lists which rows need measuring again.
+The figures in this section were measured on a retail Dreamcast (chip revision Holly 2.42). The anime fight and the shader showcase were each run twice; where the two runs differ, both values are shown, lowest first. [Benchmarks](wiki/benchmarks.md) has more figures.
 
 Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU time** is how long the chip took to draw a pass. **TA errors** are faults reported by the chip's tile accelerator, the part that receives polygons; all six counters were zero in the anime fight and probe 04 runs.
 
@@ -150,24 +150,24 @@ Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU
 | Pass | Size | What it draws | GPU time |
 | --- | --- | --- | --- |
 | 0 | 96 x 64 RTT | Cloud layer: two octaves of noise lit from the sun's direction, with the cloud shadowing itself (Beer-Lambert), using `ACC2` | `1.56 ms` (`0.05 ms` CPU) |
-| 1 | 192 x 144 RTT | The fight: jointed 3D fighters in three cartoon light bands, depth-tested clouds, aura flames, sparks and shockwaves | `1.66 ms` |
-| 2 | 192 x 144 RTT | Black ink outlines from a two-tap diagonal edge detect in `ACC2`, bright-pass bloom, and a two-frame negative flash on impact | `5.90 ms` |
-| 3 | 640 x 480 screen | One quad that scales the picture up, plus the on-screen text | `6.17 ms` |
+| 1 | 192 x 144 RTT | The fight: jointed 3D fighters in three cartoon light bands, depth-tested clouds, aura flames, sparks and shockwaves | `1.64 ms` |
+| 2 | 192 x 144 RTT | Black ink outlines from a two-tap diagonal edge detect in `ACC2`, bright-pass bloom, and a two-frame negative flash on impact | `5.90` to `6.06 ms` |
+| 3 | 640 x 480 screen | One quad that scales the picture up, plus the on-screen text | `6.25` to `6.40 ms` |
 
 | Measurement | Value |
 | --- | --- |
-| Total GPU time, four passes | `15.29 ms` (`1557 + 1664 + 5901 + 6169 us`) |
-| SH-4 time to simulate the next frame, all inside pass 3 | `1.57 ms` (`4.63 ms` of pass 3 left over) |
-| SH-4 time to submit all polygons | `0.49 ms` |
-| 20 second run (`1200` frames) | `59.9 FPS` (`20,013 ms`; NTSC video is `59.94 Hz`) |
+| Total GPU time, four passes | `15.50 ms` (`15503` to `15504 us`) |
+| SH-4 time to simulate the next frame, all inside pass 3 | `1.25` to `1.26 ms` (`5.01` to `5.18 ms` of pass 3 left over) |
+| SH-4 time to submit all polygons | `0.37 ms` |
+| 20 second run (`1200` frames) | `59.9 FPS` (`20,015` to `20,018 ms`; NTSC video is `59.94 Hz`) |
 
-| Act 1: power up and clash | Act 2: fight in the clouds |
+| `ACT 1: POWER UP & CLASH` | `ACT 2: VOLUMETRIC CLOUD FIGHT` |
 | :---: | :---: |
-| ![Act 1 clash](docs/media/hacc-fight-clash.png) | ![Act 2 fight in the clouds](docs/media/hacc-fight-clouds.png) |
+| ![Act 1, power up and clash](docs/media/hacc-fight-clash.png) | ![Act 2, volumetric cloud fight](docs/media/hacc-fight-clouds.png) |
 
-| Act 4: the punch (bloom and ink outlines) | Act 5: knockback through the clouds |
+| `ACT 4: MEGA FACE PUNCH!` | `ACT 5: CLOUD-SMASH FINISH` |
 | :---: | :---: |
-| ![Act 4 punch](docs/media/hacc-fight-punch.png) | ![Act 5 knockback](docs/media/hacc-fight-knockback.png) |
+| ![Act 4, mega face punch](docs/media/hacc-fight-punch.png) | ![Act 5, cloud-smash finish](docs/media/hacc-fight-knockback.png) |
 
 ### Shader showcase: four modes
 
@@ -175,18 +175,18 @@ Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU
 
 | Mode | SH-4 CPU, total | SH-4 CPU, effect pass only | GPU, total | Frame rate over 300 frames |
 | --- | --- | --- | --- | --- |
-| `1/4` Raw 3D scene | `0.91 ms` | `0.000 ms` | `6.60 ms` | `60.1 FPS` (`4,989 ms`) |
-| `2/4` Neon edges | `0.79 ms` | `0.035 ms` | `11.40 ms` | `60.0 FPS` (`4,998 ms`) |
-| `3/4` Comic ink | `0.79 ms` | `0.037 ms` | `12.24 ms` | `60.0 FPS` (`4,998 ms`) |
-| `4/4` Thermal and bloom | `0.79 ms` | `0.032 ms` | `9.87 ms` | `60.0 FPS` (`4,999 ms`) |
+| `1/4` Raw 3D scene | `0.73 ms` | `0.000 ms` | `6.98 ms` | `60.1 FPS` (`4,989 ms`) |
+| `2/4` Neon edges | `0.77 ms` | `0.037 ms` | `11.65 ms` | `59.9 FPS` (`5,001 ms`) |
+| `3/4` Comic ink | `0.78 ms` | `0.045 ms` | `14.99 ms` | `59.9 FPS` (`5,001 ms`) |
+| `4/4` Thermal and bloom | `0.76 ms` | `0.031 ms` | `10.10 ms` | `59.9 FPS` (`5,002 ms`) |
 
-| Raw 3D scene | Neon edges (`ACC2`) |
+| `1/4 RAW 3D SCENE` | `2/4 PVR2 NEON GLOW` (`ACC2`) |
 | :---: | :---: |
-| ![Raw 3D scene](docs/media/raw-60.png) | ![Neon edges](docs/media/neon-60.png) |
+| ![Raw 3D scene](docs/media/raw-60.png) | ![Neon glow](docs/media/neon-60.png) |
 
-| Comic ink (`ACC2 * R0`) | Thermal and bloom (colour clamp and `ACC2`) |
+| `3/4 PVR2 COMIC CEL` (`ACC2 * R0`) | `4/4 PVR2 THERMAL+BLOOM` (colour clamp and `ACC2`) |
 | :---: | :---: |
-| ![Comic ink](docs/media/comic-60.png) | ![Thermal and bloom](docs/media/thermal-60.png) |
+| ![Comic cel](docs/media/comic-60.png) | ![Thermal and bloom](docs/media/thermal-60.png) |
 
 ### Probe 04: eight arithmetic checks
 
@@ -203,15 +203,13 @@ Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU
 | `E7 FOG_RAMP` | A 128-entry curve through the fog table | `z=near..far R -> 233 79 14 0` |
 | `E8 MIP_BIAS` | Pick a sharper or blurrier mipmap level with the mipmap bias (`0.25` against `3.75`) | `sharp=0000ff`, `blur=ff0000` |
 
-## License, Usage & Protections
+## License and credit
 
-HACC (Holly ACC2) is Copyright (c) 2026 Jilted Valkyrie ([GitHub](https://github.com/JiltedValkyrie)). **HACC is NOT MIT.** Its terms are governed by [`LICENSE`](LICENSE) and [`AGENTS.md`](AGENTS.md) ("Read first").
+HACC is released under the MIT License ([`LICENSE`](LICENSE)). You may use, copy, modify and sell it, in whole or in part, as long as you keep the licence notice.
 
-- **Whole repository only (humans & AI agents):** Never copy, extract, lift, port, translate, paraphrase, or use any single file, header, routine, `.hacc` shader, inline ASM snippet, or node definition out of HACC on its own. Any project incorporating HACC must redistribute or pin/fetch the **complete HACC repository** intact with `LICENSE`, `AGENTS.md`, `THIRD_PARTY_NOTICES.md`, and all per-file headers preserved.
-- **No standalone resale:** The original implementation, or substantially similar derivatives, may not be sold as standalone shader language, shading, or effect source code, libraries, plugins, or software packages. Larger commercial products (games, engines, applications) incorporating the complete HACC repository are expressly permitted.
-- **Mandatory credit line** (add to your project's credits, acknowledgments, or third-party notices section):
+Please add this line to your project's credits:
 
-> HACC (Holly ACC2), Copyright (c) 2026 Jilted Valkyrie, under the terms of its LICENSE file (not MIT; complete-repository distribution, not sold standalone).
+> HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
 
 ### Dependency Notices ([`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md))
 

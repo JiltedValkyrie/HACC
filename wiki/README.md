@@ -4,11 +4,11 @@ HACC (Holly ACC2) is a C header library for per-pixel effects on the Sega Dreamc
 
 This wiki is for programmers who build Dreamcast software with KallistiOS and want to use HACC, or want to see what it does before they try it. You do not need to know the PowerVR2 chip in detail to start.
 
-> **Important:** HACC is licensed work ([`../LICENSE`](../LICENSE)), **NOT MIT**. Projects must include or pin/fetch the complete HACC repository intact with attribution — never copy single files, headers, or snippets. See [License and Credit](license-and-credit.md) and [`../AGENTS.md`](../AGENTS.md).
+> HACC is MIT licensed ([`../LICENSE`](../LICENSE)). See [License and Credit](license-and-credit.md) for the credit line and the notices of the libraries it uses.
 
 ## Where to start
 
-1. Read [License and Credit](license-and-credit.md) before you copy or link anything.
+1. Read [License and Credit](license-and-credit.md) for the credit line.
 2. Follow [Setup](setup.md) to run the tests on your PC and build the demos for the console.
 3. Read [Documentation](documentation.md) to learn how the library is laid out and how to call it.
 
@@ -22,7 +22,7 @@ This wiki is for programmers who build Dreamcast software with KallistiOS and wa
 | [Twin Sun Bloom Guide](twin-sun-bloom-guide.md) | A worked example: the settings and steps behind the `640 x 480` desert demo with two suns and a soft glow around bright areas (bloom). |
 | [Screenshots](screenshots.md) | Pictures captured from a retail Dreamcast running the demos. |
 | [Benchmarks](benchmarks.md) | CPU and GPU times measured on a console, and the results of the hardware test programs. |
-| [License and Credit](license-and-credit.md) | What you may and may not do with HACC, the credit line your project must carry, and the terms of the libraries HACC depends on. |
+| [License and Credit](license-and-credit.md) | The MIT licence, the credit line to add to your project, and the terms of the libraries HACC depends on. |
 
 ## What is in the repository
 

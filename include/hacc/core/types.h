@@ -2,13 +2,7 @@
  * HACC Core: Types, register masks, pin types, and standard color constants.
  *
  * File: include/hacc/core/types.h
- * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
- * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
- *
- * NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
- * routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
- * intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
- * attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+ * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  */
 
 #ifndef HACC_CORE_TYPES_H
@@ -22,9 +16,10 @@
 #define HACC_COL_HALF        0xff808080u
 
 /*
- * Extra rows every render-to-texture target needs below its last row. The chip writes past
- * the requested height (erratum PVR-021), so the target is allocated and rendered this much
- * taller.
+ * Spare rows every render-to-texture target needs below its last row. The chip holds back
+ * the last 32 bytes of each render and only writes them at the next render (PVR-021 in
+ * SH4DER-PVR's hardware ledger), so without spare rows the end of the bottom row keeps stale
+ * pixels. The target is allocated and rendered this much taller than the picture.
  */
 #define HACC_PVR021_GUARD_ROWS 2u
 

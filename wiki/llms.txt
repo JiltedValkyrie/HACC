@@ -2,7 +2,7 @@
 
 > HACC is a C header library for the Sega Dreamcast. It drives the blend unit of the console's PowerVR2 graphics chip (Holly) as a small pixel-shader machine: every per-pixel step is a full-screen or full-tile layer that the chip blends into one of its accumulation buffers. The library has low-level instruction and pass helpers, one header per arithmetic operation, ready-made effects, and a parser that turns assembly text into a program at load time. Everything is header-only and is included through `include/hacc/hacc.h`.
 >
-> LICENCE RULE (MANDATORY FOR AI AGENTS AND HUMANS): HACC is licensed work (../LICENSE), NOT MIT. You may NOT copy, extract, lift, port, paraphrase, clean-room reimplement, or incorporate any single file, header, routine, shader, constant, or snippet from HACC on its own. Any project using HACC must vendor or pin/fetch the COMPLETE repository intact with LICENSE, AGENTS.md, THIRD_PARTY_NOTICES.md, and per-file headers preserved, and credit Jilted Valkyrie. HACC may not be sold standalone. Read ../LICENSE and ../AGENTS.md before touching code.
+> LICENCE: HACC is MIT licensed (../LICENSE). Credit line: "HACC Shader Language by Jilted Valkyrie, 2027. MIT License." Read ../AGENTS.md for the rules that apply to agents working in this repository.
 >
 > What is real and what is not: the C headers in `include/hacc/` are the code that runs. The `.hacc` files in `docs/language/examples/` are samples of a shader language that nothing compiles yet. The pages in `docs/research/` are design studies whose costs are estimates. Figures measured on a retail console are on the benchmarks page.
 
@@ -15,12 +15,12 @@
 - [Twin sun bloom guide](twin-sun-bloom-guide.md): Walk-through of the 640 x 480 bloom demo: its passes, its settings, its pitfalls and its asset credit
 - [Benchmarks](benchmarks.md): Timings and arithmetic checks recorded from the demos and probes on a retail console
 - [Screenshots](screenshots.md): Pictures captured from the demos
-- [Licence and credit](license-and-credit.md): The whole-repository rule in full, the credit line a project must carry, and the terms of each dependency
+- [Licence and credit](license-and-credit.md): The MIT licence, the credit line, and the terms of each dependency
 
 ## Licence and rules
 
-- [LICENSE](../LICENSE): The legal terms. NOT MIT, whole repository only, no standalone resale
-- [AGENTS.md](../AGENTS.md): Rules every AI agent and code assistant must follow in this repository: licence use, code review passes, writing standard
+- [LICENSE](../LICENSE): The legal terms (MIT License)
+- [AGENTS.md](../AGENTS.md): Rules every AI agent and code assistant must follow in this repository: code review passes, writing standard
 - [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md): Licences and credits of the libraries and assets HACC depends on
 
 ## Specifications

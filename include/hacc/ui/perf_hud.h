@@ -2,13 +2,7 @@
  * HACC UI: Reusable top-left Saira Bold 20px telemetry plate + dual frame-time graphs.
  *
  * File: include/hacc/ui/perf_hud.h
- * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
- * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
- *
- * NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
- * routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
- * intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
- * attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+ * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  *
  * Usage on Dreamcast:
  *   1. hacc_hud_init(&hud) once after pvr_init.
@@ -229,6 +223,18 @@ static inline void hacc_hud_reset(hacc_hud_t *hud) {
     hud->font_vram = (pvr_ptr_t)0;
 #endif
     hacc_hud_format_lines(hud, 0u, 0u);
+}
+
+/*
+ * Drop the frames added since the last display update and make the next sample update the
+ * display by itself. Call it when the scene changes, so the first figures shown for the new
+ * scene are not averaged with frames of the old one. The graphs and the GPU discount stay.
+ */
+static inline void hacc_hud_restart_average(hacc_hud_t *hud) {
+    hud->acc_cpu_us = 0u;
+    hud->acc_gpu_us = 0u;
+    hud->acc_frames = 0u;
+    hud->last_update_us = 0ULL;
 }
 
 /*

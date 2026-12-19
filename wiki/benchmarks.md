@@ -6,22 +6,16 @@ Every number on this page was measured directly on retail Sega Dreamcast hardwar
 
 ## Which build the figures come from
 
-| Sections | Recorded in commit | State today |
+| Sections | Build the figures were measured on | Runs |
 | --- | --- | --- |
-| 1 to 4 | `9bce48a` | See the table below |
-| 5 | `ca82ae1` | See the table below |
+| 1 | The build of 2026-12-18, just before commit `727f6fd` | Two runs of the screenshot build (`make fight-shot`), which prints the same result lines as the normal build |
+| 2 | The build of 2026-12-18 with the thermal mode's colour clamp held until its render has finished | One run of the screenshot build (`make demo-shot`), which prints the same result lines as the normal build |
+| 3 and 4 | The build of 2026-12-18, just before commit `727f6fd` | One run of each probe |
+| 5 | Commit `ca82ae1` | One run. The program has changed since: sand, shadows and mist are projected through the transform matrix, and the sand and ridge headers store strips six triangles at a time. Treat every timing row in section 5 as the figure for that older build |
+| 6 | The build of 2026-12-18, just before commit `727f6fd` | Two runs of the screenshot build |
+| 7 | The build of 2026-12-18, just before commit `727f6fd` | One run |
 
-The programs have changed since those commits, and nothing on this page has been measured again. Treat a row marked "re-measure" as the figure for the old build, not for the code in the repository now.
-
-| Program | What changed since the figures were taken | Figures |
-| --- | --- | --- |
-| Anime fight (section 1) | Box faces and rings are sent as 4-vertex strips, clouds use one polygon header per layer, and the maths goes through SH4ZAM | Re-measure every timing row |
-| Shader demo (section 2) | The floor and sphere use tables built at load time, and the scene header stores strips six triangles at a time | Re-measure every timing row |
-| Probe 04 (section 3) | Tidy only. The probe's own source compiles to the same machine code; the headers it includes were tidied and their tables compared equal on a PC | Not run again on a console |
-| Probes 01 and 02 (section 4) | Tidy only. Both compile to the same machine code as before | Still the same programs |
-| Twin Sun bloom (section 5) | Sand, shadows and mist are projected through the transform matrix, the sand and ridge headers store strips six triangles at a time, and the demo uses the current SH4DER-PVR names | Re-measure every timing row |
-
-Two programs have no figures on this page: the Heavenly Warrior demo (`examples/heavenly_warrior_60fps/main.c`) and probe 05 (`probes/05_impulse_engine/main.c`). Probe 05's results are quoted in [`docs/HACC_SPEC.md`](../docs/HACC_SPEC.md), section 2.
+Where two runs gave different values, a table shows both, lowest first.
 
 ## How to read the tables
 
@@ -50,41 +44,49 @@ Two programs have no figures on this page: the Heavenly Warrior demo (`examples/
 | 3 | `make probes` | `build/probe04_alu_extended.elf` | `E1` to `E8` |
 | 4 | `make probes` | `build/probe01_alu_proof.elf`, `build/probe02_shader_doors.elf` | `T3 ACC2_DOT2x100`, `T5b MULTIKICK`, `T8a SUB8` |
 | 5 | `make tatooine-shot` | `build/hacc_tatooine_640_shot.elf` | `CAL RAW_640: ...`, `CAL BLOOM_640: ...`, `RUN BLOOM_640: ...` |
+| 6 | `make heavenly-shot` | `build/hacc_heavenly_warrior_60fps_shot.elf` | `HEAVENLY VOL BAKE: ...`, `HEAVENLY CAL: ...`, three `HEAVENLY SHOT: ...` lines |
+| 7 | `make probes` | `build/probe05_impulse_engine.elf` | `I1` to `I5` |
 
 The section 5 build runs for 30 seconds, saves two screenshots through dcload and quits. `make tatooine` builds the interactive version, which prints the two `CAL` lines but not the `RUN` line.
+
+The section 6 build draws three chosen frames, saves a screenshot of each through dcload and quits. `make heavenly` builds the interactive version (`build/hacc_heavenly_warrior_60fps.elf`), which prints the `HEAVENLY VOL BAKE` and `HEAVENLY CAL` lines and then a `HEAVENLY LIVE: ...` line with the frame count, frame rate and the last frame's CPU and GPU time.
 
 ## 1. 20-Second Parallel SH-4 + PVR2 Anime Fight (`examples/anime_fight_60fps/main.c`)
 
 Two fighters in flat cartoon colours over a cloud backdrop, drawn in four passes each frame. The SH-4 works out the next frame while the chip draws the last pass.
 
-Measured with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 2433`, clean exit to `dcload-ip`:
+Measured in two runs, both with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 2458` and a clean exit to `dcload-ip`. The pass figures are the program's start-up calibration, which draws pass 3 without the performance display:
 
 | Metric | Measured (`Holly 2.42`) |
 | --- | --- |
-| Pass 0 (`96 x 64` Volumetric Cloud RTT) | `1557 us` GPU (`49 us` SH-4 submit) |
-| Pass 1 (`192 x 144` 3D Cel-Shaded Arena) | `1664 us` GPU (`339 us` SH-4 submit) |
-| Pass 2 (`192 x 144` Cel-Ink + Aura Bloom RTT) | `5901 us` GPU (`46 us` SH-4 submit) |
-| Pass 3 (`640 x 480` Upscale Present + HUD) | `6169 us` GPU (`57 us` SH-4 submit) |
-| **Total PVR2 GPU (`4` passes)** | **`15.29 ms`** (`15292 us`) |
-| **SH-4 Parallel Sim (overlapped inside Pass 3)** | **`1.57 ms`** (`1567 us` — 100% hidden) |
-| **GPU Margin Remaining After SH-4 Sim** | **`4.63 ms`** (`4630 us`) |
-| **Total SH-4 TA Submit** | **`0.49 ms`** (`493 us`) |
-| **Live 20s Run (`1200` frames)** | **`59.9 FPS`** (`20,013 ms`, NTSC `59.94 Hz` lock) |
+| Pass 0 (`96 x 64` Volumetric Cloud RTT) | `1558 us` GPU (`46 us` SH-4 submit) |
+| Pass 1 (`192 x 144` 3D Cel-Shaded Arena) | `1642` to `1643 us` GPU (`266` to `267 us` SH-4 submit) |
+| Pass 2 (`192 x 144` Cel-Ink + Aura Bloom RTT) | `5898` to `6056 us` GPU (`44` to `46 us` SH-4 submit) |
+| Pass 3 (`640 x 480` Upscale Present) | `6246` to `6403 us` GPU (`13 us` SH-4 submit) |
+| **Total PVR2 GPU (`4` passes)** | **`15.50 ms`** (`15503` to `15504 us`) |
+| **SH-4 Parallel Sim (overlapped inside Pass 3)** | **`1.25` to `1.26 ms`** (`1253` to `1257 us` — 100% hidden) |
+| **GPU Margin Remaining After SH-4 Sim** | **`5.01` to `5.18 ms`** (`5013` to `5175 us`) |
+| **Total SH-4 TA Submit** | **`0.37 ms`** (`371` to `374 us`) |
+| **Live 20s Run (`1200` frames)** | **`59.9 FPS`** (`20,015` to `20,018 ms`, NTSC `59.94 Hz` lock) |
 
 The passes use [`effects/volume/vol_cloud.h`](../include/hacc/effects/volume/vol_cloud.h) for the clouds and [`effects/post/cel_ink.h`](../include/hacc/effects/post/cel_ink.h) for the ink lines.
 
 ## 2. Multi-Shader 60 FPS Benchmark (`examples/shader_demo_60fps/main.c`)
 
-One small 3D scene shown through four screen effects in turn. `224 x 168` tilecut RTT shader pass upscaled to `640 x 480`, `300` live frames per mode (`ta_errs = 0`):
+One small 3D scene shown through four screen effects in turn. `224 x 168` tilecut RTT shader pass upscaled to `640 x 480`, `300` live frames per mode. Measured in one run, which ended with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 1757` and a clean exit to `dcload-ip`:
 
 | Mode (`640 x 480`) | SH-4 CPU Total | SH-4 Shader Pass Only | PVR2 GPU Total | Live Console FPS |
 | --- | --- | --- | --- | --- |
-| `1/4 RAW 3D SCENE` | `0.91 ms` | `0.000 ms` | `6.60 ms` | `60.1 FPS` (`4,989 ms`) |
-| `2/4 PVR2 NEON EDGE` | `0.79 ms` | `0.035 ms` | `11.40 ms` | `60.0 FPS` (`4,998 ms`) |
-| `3/4 PVR2 COMIC INK` | `0.79 ms` | `0.037 ms` | `12.24 ms` | `60.0 FPS` (`4,998 ms`) |
-| `4/4 PVR2 THERMAL + BLOOM` | `0.79 ms` | `0.032 ms` | `9.87 ms` | `60.0 FPS` (`4,999 ms`) |
+| `1/4 RAW 3D SCENE` | `730 us` | `0 us` | `6978 us` | `60.1 FPS` (`4,989 ms`) |
+| `2/4 PVR2 NEON GLOW` | `770 us` | `37 us` | `11649 us` | `59.9 FPS` (`5,001 ms`) |
+| `3/4 PVR2 COMIC CEL` | `778 us` | `45 us` | `14988 us` | `59.9 FPS` (`5,001 ms`) |
+| `4/4 PVR2 THERMAL+BLOOM` | `764 us` | `31 us` | `10100 us` | `59.9 FPS` (`5,002 ms`) |
 
-The mode names in the table are the ones recorded with the figures. Today the demo prints the four modes as `RAW`, `NEON`, `COMIC` and `THERMAL`, and titles them on screen `1/4 RAW 3D SCENE`, `2/4 PVR2 NEON GLOW`, `3/4 PVR2 COMIC CEL` and `4/4 PVR2 THERMAL+BLOOM`. The effects are in [`effects/post/`](../include/hacc/effects/post/): `neon_edge.h`, `cel_ink.h` and `thermal.h`.
+The GPU total is three passes added together: the 3D scene (`561 us`), the effect (`0`, `4824`, `8011` and `3254 us` for the four modes) and the stretch to the screen (`6264` to `6417 us`, which differs from mode to mode although the stretch itself is the same).
+
+The thermal mode recolours the picture with the chip's colour clamp, which costs no extra GPU time: the clamp is a chip setting, not another layer.
+
+The mode names in the table are the titles shown on screen. The program prints the four modes as `RAW`, `NEON`, `COMIC` and `THERMAL`. The effects are in [`effects/post/`](../include/hacc/effects/post/): `neon_edge.h`, `cel_ink.h` and `thermal.h`.
 
 ## 3. Extended Holly ALU Verification (`probes/04_alu_extended/main.c`)
 
@@ -132,3 +134,67 @@ Measured over `30` seconds on retail Dreamcast (`ta_errs = 0 0 0 0 0 0`, `opb_sw
 `HUD_GPU_DISCOUNT` is the GPU time the on-screen performance display itself costs. The demo measures it once and subtracts it, so "Discounted GPU" is the scene without the display. The glow passes use [`effects/post/bloom_wide.h`](../include/hacc/effects/post/bloom_wide.h).
 
 Recommended setup parameters: [Twin Sun Late Evening Sand Planet Bloom](twin-sun-bloom-guide.md).
+
+## 6. Heavenly Warrior, `640 x 480` (`examples/heavenly_warrior_60fps/main.c`)
+
+An angel with a sword above a sea of clouds, drawn at full `640 x 480`. The clouds come from a block of density values (`64 x 64 x 32`) that the SH-4 fills in once at start-up. Each frame the chip draws one pass that steps through that block to shade the clouds, then the glow passes, then the main scene with the on-screen performance display.
+
+The figures come from two runs of the screenshot build (`make heavenly-shot`). Where the two runs gave different values the table shows both, lowest first. Both runs ended with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 27` and a clean exit to `dcload-ip`.
+
+The first two tables are the start-up lines. The program times frame `300` of the demo once, before anything is shown.
+
+| Start-up step | Printed as | Time (ms) |
+| --- | --- | --- |
+| Fill in the `64 x 64 x 32` cloud block on the SH-4 | `HEAVENLY VOL BAKE` | `1353` |
+
+| Part of the frame | Printed as | GPU time (us) |
+| --- | --- | --- |
+| Cloud pass that steps through the cloud block | `vol_ray` | `1085` to `1089` |
+| Glow passes | `bloom` | `376` |
+| Main `640 x 480` scene without the performance display, average of `12` frames | `main_nohud` | `11765` to `11766` |
+| Main `640 x 480` scene with the performance display, average of `12` frames | `main_hud` | `12064` |
+| The performance display by itself (`main_hud` minus `main_nohud`) | `hud_disc` | `298` to `299` |
+
+The demo subtracts `hud_disc` from the GPU time its performance display shows, so the display does not count its own cost.
+
+The screenshot build then draws three frames of the demo and prints one `HEAVENLY SHOT` line for each. The GPU time on that line is the cloud pass, the glow passes and the main scene added together, with the performance display included.
+
+| Frame | Printed as | GPU time for the whole frame (us) |
+| --- | --- | --- |
+| `140` | `act1_hero` | `13633` to `13650` |
+| `560` | `act2_combat` | `13894` to `13906` |
+| `980` | `act3_clouds` | `13811` to `13875` |
+
+No frame rate or CPU time is recorded for this demo. Only the interactive build prints them (the `HEAVENLY LIVE` line), and it was not one of the runs.
+
+## 7. Re-running a Scene Into Extra Registers (`probes/05_impulse_engine/main.c`)
+
+Probe 05 draws five tests, `I1` to `I5`, into a `32 x 32` tile and reads the pixels back. They check the chip features HACC uses to get more working registers than the two the chip has (`R0`, the picture being drawn, and `ACC2`, its second accumulation buffer). An extra register is a small texture that a scene is rendered into (`R2` to `R5`). A kick tells the chip to draw the polygons it already holds once more, here into a different register and with one chip setting changed, so the SH-4 sends no polygons again.
+
+Measured in one run, which ended with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 9` and a clean exit to `dcload-ip`. Pixel values are printed in hexadecimal, and all are the blue channel.
+
+| Test | What it tests | Printed result |
+| --- | --- | --- |
+| `I1 DUAL_ALPHA` | `R0` and `ACC2` each keep their own alpha value. Four renders read the alpha back as a colour | `a0=3f(want 40) a1_dst=bf(c0 if own) a1_src=a8(a8 if own) a0_after=3f(want 40)` |
+| `I2 MULTIKICK_SPILL` | A ramp is rendered into `R2`, then one kick renders it again into `R3` with a different colour clamp. The final picture works out `(R0 * R1) + max(R2 - R3, 0)` and every pixel is compared with the SH-4's answer | `fired=1 k_r3_us=56 err=0/1024 max_d=0 s4=64 s28=a6` |
+| `I3 PAL_HOTSWAP` | One palette-indexed texture is rendered into `R2`, then three kicks render it into `R3`, `R4` and `R5`, with a different 256-colour palette loaded before each | `fired=1/1/1 us=64/62/63 err=0/0/0/0` |
+| `I4 MODVOL_BRANCH` | A modifier volume (a shape that marks which pixels are inside it) picks one of two colours for each pixel. Then a shadowed scene in `R2` is rendered again into `R3` by one kick with a different shadow strength | `if_else_err=0/1024 sh_fired=1 sh_us=53 r2(L/R)=fe/7a r3(L/R)=fe/38` |
+| `I5 VREG4_BENCH` | The average time of one kick over `20` kicks, at two register sizes | `32x32=51 us/kick 64x64=97 us/kick` |
+
+What the labels in the printed results mean:
+
+| Label | Meaning |
+| --- | --- |
+| `a0`, `a0_after` | The alpha stored in `R0`, read before and after `ACC2` is written. The program stores `40`; both readings came back `3f`, one step lower |
+| `a1_dst`, `a1_src` | The alpha stored in `ACC2`, read two ways. `c0` and `a8` are the values expected if `ACC2` has an alpha of its own; the readings were `bf` and `a8` |
+| `fired`, `sh_fired` | `1` means the kick ran. `I3` prints one value for each of its three kicks |
+| `k_r3_us`, `us`, `sh_us` | Time of one kick, in microseconds. `I3` prints its three kicks in the order `R3`, `R4`, `R5` |
+| `err=0/1024` (`I2`) | Pixels out of `1024` that differ from the SH-4's answer |
+| `max_d` | The largest difference found on any pixel |
+| `s4`, `s28` | The result at `x = 4` and `x = 28` on row `16` |
+| `err=0/0/0/0` (`I3`) | For `R2`, `R3`, `R4` and `R5` in turn, the pixels that differ from the palette's value by more than `8` |
+| `if_else_err=0/1024` | Pixels out of `1024` that got the wrong one of the two colours |
+| `r2(L/R)`, `r3(L/R)` | The lit left half (`x = 4`) and the shadowed right half (`x = 24`) of each register on row `16`. `R2` was rendered with shadow strength `80` and `R3` with `40` |
+| `us/kick` | Microseconds for one kick |
+
+The routines for kicks and extra registers are in [`include/hacc/core/`](../include/hacc/core/).

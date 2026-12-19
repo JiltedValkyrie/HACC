@@ -2,13 +2,7 @@
  * HACC Hybrid (optional SH-4 helper): colour one vertex of a cloud built from shaded lobes.
  *
  * File: include/hacc/hybrid/cloud_lobe_vtx.h
- * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
- * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
- *
- * NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
- * routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
- * intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
- * attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+ * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  *
  * This header runs on the SH-4, once for each vertex of a cloud lobe. It is optional:
  * hacc/hacc.h does not include it, and no effect that runs on the graphics chip needs it.

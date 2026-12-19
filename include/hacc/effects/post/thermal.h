@@ -2,13 +2,7 @@
  * HACC Effect (Material Function): Inverted Color-Clamp Thermal Contours + Bloom.
  *
  * File: include/hacc/effects/post/thermal.h
- * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
- * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
- *
- * NOTICE (HUMANS & AI AGENTS): Do NOT copy, extract, port, paraphrase, or use any single file,
- * routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
- * intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
- * attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+ * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  */
 
 #ifndef HACC_EFFECTS_THERMAL_H
@@ -48,7 +42,9 @@ static inline void hacc_fx_thermal_init(hacc_fx_thermal_t *fx,
  *   u_max, v_max        texture coordinates of the far corner of the scene picture
  *   clamp_lo, clamp_hi  colour clamp limits; setting lo above hi makes the hard steps
  *   bloom_thr           ARGB level that a pixel must pass to glow
- * The chip's colour clamp is set for this pass and opened again before returning.
+ * This sets the chip's colour clamp and leaves it set. The chip reads the clamp when it
+ * renders the scene, not when the polygons are queued, so the clamp must stay set until that
+ * render has finished. Call hacc_fx_thermal_end after it (after hacc_rtt_end, for example).
  */
 static inline void hacc_fx_thermal_emit(const hacc_fx_thermal_t *fx,
                                         float w,
@@ -69,7 +65,13 @@ static inline void hacc_fx_thermal_emit(const hacc_fx_thermal_t *fx,
     hacc_math_thresh_r1(&fx->alu, w, h, 3.0f, bloom_thr);
     hacc_math_add_r1_to_r0(&fx->alu, w, h, 6.0f);
     pvr_list_finish();
+}
 
+/*
+ * Open the colour clamp again so later scenes are not clamped. Call it once the scene that
+ * holds the thermal pass has finished rendering, and before the next scene is rendered.
+ */
+static inline void hacc_fx_thermal_end(void) {
     hacc_clamp_open();
 }
 #endif
