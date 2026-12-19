@@ -216,3 +216,17 @@ test-host: tests/test_hacc_asm.c tests/test_hacc_dc_stub.c $(HACC_HDRS) check-fo
 
 clean:
 	rm -rf $(OUT_DIR)
+
+# Host test of the wide bloom: no pass samples past the picture in its texture, and the
+# edge feather's grid and colour mix.
+BLOOM_HOST_TEST = $(OUT_DIR)/test_hacc_bloom_wide
+
+.PHONY: test-bloom-host
+
+test-bloom-host: tests/test_hacc_bloom_wide.c $(HACC_HDRS) | $(OUT_DIR)
+	$(HOST_CC) -O2 -Wall -Wextra -Iinclude -Itests/host_stubs \
+		-I$(SH4DER_PVR_DIR)/include -I$(SH4ZAM_DIR)/include -I$(KOSMATHS_DIR)/include \
+		tests/test_hacc_bloom_wide.c -o $(BLOOM_HOST_TEST)
+	$(BLOOM_HOST_TEST)
+
+test-host: test-bloom-host
