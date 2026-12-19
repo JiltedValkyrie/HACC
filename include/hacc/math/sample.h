@@ -22,6 +22,14 @@
 #ifdef _arch_dreamcast
 #include <kos.h>
 
+/* Depth step between two layers drawn on top of each other. */
+#define HACC_SAMPLE_LAYER_Z_STEP 1.0f
+
+/*
+ * Ready-made polygon headers for one texture, one per way of drawing it. R0 is the primary
+ * accumulation buffer and R1 (ACC2) is the secondary one. The _op headers go in the opaque
+ * list; the rest go in the translucent list.
+ */
 typedef struct hacc_sampler {
     pvr_poly_hdr_t hdr_op;
     pvr_poly_hdr_t hdr_clamp_op;
@@ -33,6 +41,10 @@ typedef struct hacc_sampler {
     pvr_poly_hdr_t hdr_r1_load;
 } hacc_sampler_t;
 
+/*
+ * Compile every header in s for one texture. fmt, tex_w, tex_h, filter and uv_clamp are the
+ * KallistiOS texture format, size, filter and clamp settings. Call once at load time.
+ */
 static inline void hacc_sampler_init(hacc_sampler_t *s,
                                      pvr_ptr_t tex,
                                      int fmt,
@@ -85,6 +97,15 @@ static inline void hacc_sampler_init(hacc_sampler_t *s,
     pvr_poly_compile(&s->hdr_mul_r0, &cxt);
 }
 
+/*
+ * The functions below each draw one layer of w x h pixels from the top-left corner of the
+ * screen. The opaque ones draw at depth 1; the translucent ones take their depth z.
+ */
+
+/*
+ * R0 = texture, in the opaque list, with texture coordinates (u0, v0)..(u1, v1). With
+ * use_clamp the result also goes through the colour clamp registers.
+ */
 static inline void hacc_math_sample_op(const hacc_sampler_t *s,
                                        float w,
                                        float h,
@@ -92,13 +113,14 @@ static inline void hacc_math_sample_op(const hacc_sampler_t *s,
                                        float v0,
                                        float u1,
                                        float v1,
-                                       int use_clamp) {
+                                       bool use_clamp) {
     const pvr_poly_hdr_t *hdr = use_clamp ? &s->hdr_clamp_op : &s->hdr_op;
 
     hacc_sq_rect(hdr, 0.0f, 0.0f, w, h, 1.0f,
                  u0, v0, u1, v1, HACC_COL_WHITE, HACC_COL_WHITE);
 }
 
+/* R0 = texture * weight, in the opaque list. */
 static inline void hacc_math_sample_mod_op(const hacc_sampler_t *s,
                                            float w,
                                            float h,
@@ -111,6 +133,7 @@ static inline void hacc_math_sample_mod_op(const hacc_sampler_t *s,
                  u0, v0, u1, v1, weight, weight);
 }
 
+/* R0 = (R0 * k(texture)) >> 8, with texture coordinates (0, 0)..(u1, v1). */
 static inline void hacc_math_sample_mul_r0(const hacc_sampler_t *s,
                                            float w,
                                            float h,
@@ -121,6 +144,7 @@ static inline void hacc_math_sample_mul_r0(const hacc_sampler_t *s,
                  0.0f, 0.0f, u1, v1, HACC_COL_WHITE, HACC_COL_WHITE);
 }
 
+/* R1 = texture, with texture coordinates (0, 0)..(u1, v1). */
 static inline void hacc_math_sample_r1_load(const hacc_sampler_t *s,
                                             float w,
                                             float h,
@@ -131,7 +155,11 @@ static inline void hacc_math_sample_r1_load(const hacc_sampler_t *s,
                  0.0f, 0.0f, u1, v1, HACC_COL_WHITE, HACC_COL_WHITE);
 }
 
-/* 2-tap diagonal bilinear box blur stored in ACC2 (2 layers). */
+/*
+ * Two-tap blur into R1: the average of the texture shifted by (-du, -dv) and by (+du, +dv).
+ * Uses 2 layers, at z0 and z0 + 1. u_max and v_max are the texture coordinates of the
+ * bottom-right corner.
+ */
 static inline void hacc_math_blur2_to_r1(const hacc_sampler_t *s,
                                          float w,
                                          float h,
@@ -142,8 +170,8 @@ static inline void hacc_math_blur2_to_r1(const hacc_sampler_t *s,
                                          float dv) {
     hacc_sq_rect(&s->hdr_acc2_mod_load, 0.0f, 0.0f, w, h, z0,
                  -du, -dv, u_max - du, v_max - dv, HACC_COL_HALF, HACC_COL_HALF);
-    hacc_sq_rect(&s->hdr_acc2_mod_add, 0.0f, 0.0f, w, h, z0 + 1.0f,
-                  du,  dv, u_max + du, v_max + dv, HACC_COL_HALF, HACC_COL_HALF);
+    hacc_sq_rect(&s->hdr_acc2_mod_add, 0.0f, 0.0f, w, h, z0 + HACC_SAMPLE_LAYER_Z_STEP,
+                 du, dv, u_max + du, v_max + dv, HACC_COL_HALF, HACC_COL_HALF);
 }
 #endif
 

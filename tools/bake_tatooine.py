@@ -7,7 +7,17 @@
 # routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
 # intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
 # attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
-"""Build-time baker: converts Tatooine OBJ + PBR textures into ksma_meshr_lit Dreamcast streams."""
+"""Build-time baker for the Tatooine demo (examples/tatooine_bloom_640).
+
+Reads the desert building pack (one OBJ file and its PBR textures) and writes one C header
+with:
+  - six meshes as triangle strips in the ksma_meshr_lit vertex layout of KOSMOS Maths,
+  - three twiddled RGB565 textures with the lighting baked in,
+  - the pivot points the two spinning parts turn around.
+
+Usage:
+    python tools/bake_tatooine.py --asset-dir third_party/assets/3d/tatooine --out <header>
+"""
 
 import argparse
 from pathlib import Path
@@ -16,6 +26,13 @@ import numpy as np
 from PIL import Image
 import pyfqmr
 
+OBJ_FILE = "tatooine-lite-pack.obj"
+TEXTURE_DIR = "TEXTURE"
+TEXTURE_PREFIX = "TATOOINE - "
+DOME_TEXTURE = "BLD_SP_01_RJ_BLD_TATOOINE_01"
+PROP_TEXTURE = "PRP_SP_01_RJ_PRP_TATOOINE_01"
+
+# OBJ object names of the domed building, split by material and by what moves.
 DOME_STUCCO_OBJS = {
     "01._Big_Building",
     "01._Big_Building.001",
@@ -45,6 +62,7 @@ DOME_SPINNER_OBJS = {
     "01._Big_Building.017",
 }
 
+# Every OBJ object whose name starts with this belongs to the moisture vaporator.
 VAPORATOR_PREFIX = "01._Metal_Prop"
 
 VAP_SPINNER_OBJS = {
@@ -52,16 +70,119 @@ VAP_SPINNER_OBJS = {
     "01._Metal_Prop.005",
 }
 
+# The mast each spinner sits on, and the arm that turns. The pivot is the mast's centre
+# line at the arm's height.
+DOME_MAST_OBJ = "01._Big_Building.005"
+DOME_ARM_OBJ = "01._Big_Building.006"
+VAP_MAST_OBJ = "01._Metal_Prop.003"
+VAP_ARM_OBJ = "01._Metal_Prop.004"
+
+# Triangle budgets. KEEP_ALL leaves an object as it is. An object that is not listed gets
+# the group's default budget.
+KEEP_ALL = None
+
+DOME_STUCCO_BUDGET = {
+    "01._Big_Building": 1250,
+    "01._Big_Building.003": 280,
+}
+DOME_STUCCO_DEFAULT = 140
+
+DOME_METAL_BUDGET = {
+    "01._Big_Building.005": KEEP_ALL,
+    "01._Big_Building.004": 260,
+    "01._Big_Building.008": 64,
+    "01._Big_Building.010": 64,
+}
+DOME_METAL_DEFAULT = 96
+
+SPINNER_BUDGET = {
+    "01._Big_Building.006": KEEP_ALL,
+    "01._Metal_Prop.004": KEEP_ALL,
+}
+SPINNER_DEFAULT = 108
+
+VAP_BUDGET = {
+    "01._Metal_Prop.003": KEEP_ALL,
+    "01._Metal_Prop.001": 140,
+    "01._Metal_Prop.002": 140,
+    "01._Metal_Prop.010": 380,
+}
+VAP_DEFAULT = 110
+
+# The vaporator again with fewer triangles, for copies far from the camera.
+VAP_DIST_BUDGET = {
+    "01._Metal_Prop.003": KEEP_ALL,
+    "01._Metal_Prop.010": 220,
+}
+VAP_DIST_DEFAULT = 64
+
+# How close two vertices must be to merge before simplifying, as a fraction of the
+# object's largest side.
+WELD_FRAC_STUCCO = 0.005
+WELD_FRAC_METAL = 0.004
+WELD_FRAC_FINE = 0.002
+
+# Merging only runs when an object has this many times more triangles than its budget.
+WELD_MIN_RATIO = 10
+WELD_MIN_EPS = 1e-4
+
+# Faces smaller than this have no usable normal.
+DEGENERATE_NORMAL_LEN = 1e-6
+
+# Triangles handled per step when matching simplified triangles to original ones.
+MATCH_CHUNK = 256
+
+# Two strip vertices are the same when position, normal and texture coordinate all match
+# after rounding with these scales (three position values, then five other values).
+VERTEX_KEY_SCALE = [1e4, 1e4, 1e4, 1e3, 1e3, 1e3, 1e3, 1e3]
+CORNER_FLOATS = 8
+
+# Longest strip the baker builds, in vertices.
+STRIP_MAX_VERTS = 256
+
+# W word of a ksma_meshr_lit vertex: 1.0f, with the low bit set on the last vertex of a strip.
 KSMA_MESHR_W = 0x3F800000
 KSMA_MESHR_W_EOL = 0x3F800001
+WORDS_PER_VERTEX = 10
+
+# Sizes used to work out how many bytes the SH4DER-PVR dense strip path sends.
 SH4DER_DENSE_VTX_TEXTURED = 24
+SH4DER_DENSE_HEADER_BYTES = 12
+SH4DER_DENSE_TRIS_PER_PIECE = 6
+
+PBR_SIDE = 512
+SAND_SIDE = 256
+
+# Fixed light direction and strengths baked into the building and prop textures.
+BAKE_LIGHT = (0.42, 0.48, 0.77)
+BAKE_NDOTL_MIN = -0.55
+RELIEF_BASE = 0.74
+RELIEF_GAIN = 0.42
+CAVITY_BASE = 0.62
+CAVITY_GAIN = 0.46
+METAL_DARKEN = 0.16
+SMOOTH_BRIGHTEN = 0.08
+
+# The sand texture is made from a patch of the building texture, tinted and rippled.
+SAND_PATCH_Y = 64
+SAND_PATCH_X = 300
+SAND_PATCH_SIDE = 128
+SAND_TINT = [138.0, 90.0, 74.0]
+SAND_PATCH_WEIGHT = 0.42
+SAND_TINT_WEIGHT = 0.58
+
+# Values written on each line of a C table.
+STREAM_WORDS_PER_LINE = 10
+TEXELS_PER_LINE = 12
 
 
 def fbits(x):
+    """Return the 32-bit pattern of x as a float."""
     return struct.unpack("<I", struct.pack("<f", float(x)))[0]
 
 
 def make_twiddle_table(side):
+    """Return, for each texel in row order, its index in the PowerVR twiddled order."""
     bits = int(np.log2(side))
     coords = np.arange(side * side, dtype=np.uint32)
     x = coords & (side - 1)
@@ -74,6 +195,7 @@ def make_twiddle_table(side):
 
 
 def encode_twiddled_rgb565(arr_uint8, side):
+    """Convert a side x side RGB888 image to twiddled RGB565 texels."""
     r = arr_uint8[:, :, 0].astype(np.uint16) >> 3
     g = arr_uint8[:, :, 1].astype(np.uint16) >> 2
     b = arr_uint8[:, :, 2].astype(np.uint16) >> 3
@@ -83,70 +205,52 @@ def encode_twiddled_rgb565(arr_uint8, side):
     return twid
 
 
-def bake_pbr_texture_512(tex_dir, stem):
-    side = 512
-    base = np.asarray(
-        Image.open(tex_dir / f"TATOOINE - {stem}_BaseColor.png")
-        .convert("RGB")
-        .resize((side, side), Image.Resampling.LANCZOS),
-        dtype=np.float32,
-    )
-    nrm = np.asarray(
-        Image.open(tex_dir / f"TATOOINE - {stem}_Normal.png")
-        .convert("RGB")
-        .resize((side, side), Image.Resampling.BILINEAR),
-        dtype=np.float32,
-    ) / 127.5 - 1.0
-    hgt = np.asarray(
-        Image.open(tex_dir / f"TATOOINE - {stem}_Height.png")
-        .convert("L")
-        .resize((side, side), Image.Resampling.BILINEAR),
-        dtype=np.float32,
-    ) / 255.0
-    rgh = np.asarray(
-        Image.open(tex_dir / f"TATOOINE - {stem}_Roughness.png")
-        .convert("L")
-        .resize((side, side), Image.Resampling.BILINEAR),
-        dtype=np.float32,
-    ) / 255.0
-    mtl = np.asarray(
-        Image.open(tex_dir / f"TATOOINE - {stem}_Metallic.png")
-        .convert("L")
-        .resize((side, side), Image.Resampling.BILINEAR),
-        dtype=np.float32,
-    ) / 255.0
+def load_map(tex_dir, stem, suffix, mode, side, resample):
+    """Load one texture map of a material as a float32 array, resized to side x side."""
+    image = Image.open(tex_dir / f"{TEXTURE_PREFIX}{stem}_{suffix}.png")
+    return np.asarray(image.convert(mode).resize((side, side), resample), dtype=np.float32)
 
-    ndotl = np.clip(nrm[:, :, 0] * 0.42 + nrm[:, :, 1] * 0.48 + nrm[:, :, 2] * 0.77, -0.55, 1.0)
-    relief = 0.74 + 0.42 * ndotl
-    cavity = 0.62 + 0.46 * hgt
-    metal_tone = 1.0 - 0.16 * mtl + 0.08 * (1.0 - rgh)
+
+def bake_pbr_texture_512(tex_dir, stem):
+    """Bake a material's colour, normal, height, roughness and metal maps into one texture."""
+    side = PBR_SIDE
+    bilinear = Image.Resampling.BILINEAR
+    base = load_map(tex_dir, stem, "BaseColor", "RGB", side, Image.Resampling.LANCZOS)
+    nrm = load_map(tex_dir, stem, "Normal", "RGB", side, bilinear) / 127.5 - 1.0
+    hgt = load_map(tex_dir, stem, "Height", "L", side, bilinear) / 255.0
+    rgh = load_map(tex_dir, stem, "Roughness", "L", side, bilinear) / 255.0
+    mtl = load_map(tex_dir, stem, "Metallic", "L", side, bilinear) / 255.0
+
+    ndotl = np.clip(
+        nrm[:, :, 0] * BAKE_LIGHT[0] + nrm[:, :, 1] * BAKE_LIGHT[1] + nrm[:, :, 2] * BAKE_LIGHT[2],
+        BAKE_NDOTL_MIN,
+        1.0,
+    )
+    relief = RELIEF_BASE + RELIEF_GAIN * ndotl
+    cavity = CAVITY_BASE + CAVITY_GAIN * hgt
+    metal_tone = 1.0 - METAL_DARKEN * mtl + SMOOTH_BRIGHTEN * (1.0 - rgh)
     lit = base * (relief * cavity * metal_tone)[:, :, None]
     out = np.clip(lit, 0.0, 255.0).astype(np.uint8)
     return encode_twiddled_rgb565(out, side)
 
 
-def bake_sand_texture_256(tex_dir):
-    side = 256
-    bld_base = np.asarray(
-        Image.open(tex_dir / "TATOOINE - BLD_SP_01_RJ_BLD_TATOOINE_01_BaseColor.png")
-        .convert("RGB")
-        .resize((512, 512), Image.Resampling.BILINEAR),
-        dtype=np.float32,
-    )
-    bld_nrm = np.asarray(
-        Image.open(tex_dir / "TATOOINE - BLD_SP_01_RJ_BLD_TATOOINE_01_Normal.png")
-        .convert("RGB")
-        .resize((512, 512), Image.Resampling.BILINEAR),
-        dtype=np.float32,
-    ) / 127.5 - 1.0
+def mirror_tile(patch):
+    """Mirror a square patch right and down so the result, twice the size, tiles seamlessly."""
+    top = np.concatenate([patch, patch[:, ::-1]], axis=1)
+    return np.concatenate([top, top[::-1, :]], axis=0)
 
-    patch_col = bld_base[64:64 + 128, 300:300 + 128]
-    patch_nrm = bld_nrm[64:64 + 128, 300:300 + 128]
-    # Mirror-tile 128x128 patch cleanly to 256x256 with zero tile seam.
-    top_c = np.concatenate([patch_col, patch_col[:, ::-1]], axis=1)
-    tile_c = np.concatenate([top_c, top_c[::-1, :]], axis=0)
-    top_n = np.concatenate([patch_nrm, patch_nrm[:, ::-1]], axis=1)
-    tile_n = np.concatenate([top_n, top_n[::-1, :]], axis=0)
+
+def bake_sand_texture_256(tex_dir):
+    """Make the tiling sand texture from a patch of the building texture."""
+    side = SAND_SIDE
+    bilinear = Image.Resampling.BILINEAR
+    bld_base = load_map(tex_dir, DOME_TEXTURE, "BaseColor", "RGB", PBR_SIDE, bilinear)
+    bld_nrm = load_map(tex_dir, DOME_TEXTURE, "Normal", "RGB", PBR_SIDE, bilinear) / 127.5 - 1.0
+
+    rows = slice(SAND_PATCH_Y, SAND_PATCH_Y + SAND_PATCH_SIDE)
+    cols = slice(SAND_PATCH_X, SAND_PATCH_X + SAND_PATCH_SIDE)
+    tile_c = mirror_tile(bld_base[rows, cols])
+    tile_n = mirror_tile(bld_nrm[rows, cols])
 
     yy, xx = np.mgrid[0:side, 0:side].astype(np.float32)
     u = xx * (2.0 * np.pi / side)
@@ -158,12 +262,29 @@ def bake_sand_texture_256(tex_dir):
     )
     micro = 0.84 + 0.26 * (tile_n[:, :, 0] * 0.45 + tile_n[:, :, 1] * 0.55)
     sand_shade = (0.86 + 0.22 * ripple) * micro
-    tint = tile_c * 0.42 + np.array([138.0, 90.0, 74.0], dtype=np.float32) * 0.58
+    tint = tile_c * SAND_PATCH_WEIGHT + np.array(SAND_TINT, dtype=np.float32) * SAND_TINT_WEIGHT
     out = np.clip(tint * sand_shade[:, :, None], 0.0, 255.0).astype(np.uint8)
     return encode_twiddled_rgb565(out, side)
 
 
+def parse_face(line):
+    """Split one OBJ face line into triangles of (vertex, uv, normal) indices, -1 if absent."""
+    corners = []
+    for tok in line.split()[1:]:
+        sp = tok.split("/")
+        vi = int(sp[0]) - 1
+        ti = (int(sp[1]) - 1) if len(sp) > 1 and sp[1] else -1
+        ni = (int(sp[2]) - 1) if len(sp) > 2 and sp[2] else -1
+        corners.append((vi, ti, ni))
+    return [(corners[0], corners[k], corners[k + 1]) for k in range(1, len(corners) - 1)]
+
+
 def load_obj_parts(obj_path, want_names):
+    """Read an OBJ file.
+
+    Returns the vertex, texture coordinate and normal arrays of the whole file, and a dict
+    that maps each wanted object name to its list of triangles.
+    """
     verts = []
     uvs = []
     norms = []
@@ -184,16 +305,7 @@ def load_obj_parts(obj_path, want_names):
             elif line.startswith("o "):
                 cur = line[2:].strip()
             elif line.startswith("f ") and cur in parts:
-                toks = line.split()[1:]
-                tri = []
-                for tok in toks:
-                    sp = tok.split("/")
-                    vi = int(sp[0]) - 1
-                    ti = (int(sp[1]) - 1) if len(sp) > 1 and sp[1] else -1
-                    ni = (int(sp[2]) - 1) if len(sp) > 2 and sp[2] else -1
-                    tri.append((vi, ti, ni))
-                for k in range(1, len(tri) - 1):
-                    parts[cur].append((tri[0], tri[k], tri[k + 1]))
+                parts[cur].extend(parse_face(line))
 
     return (
         np.array(verts, dtype=np.float32),
@@ -204,12 +316,17 @@ def load_obj_parts(obj_path, want_names):
 
 
 def transfer_uv_normals(orig_pos, orig_nrm, orig_uv, dec_pos):
+    """Give simplified triangles the normals and texture coordinates of the original mesh.
+
+    Each simplified triangle takes them from the original triangle with the nearest centre,
+    corner by nearest corner.
+    """
     orig_cen = orig_pos.mean(axis=1)
     dec_cen = dec_pos.mean(axis=1)
     dec_nrm = np.zeros_like(dec_pos)
     dec_uv = np.zeros((len(dec_pos), 3, 2), dtype=np.float32)
 
-    chunk = 256
+    chunk = MATCH_CHUNK
     for i in range(0, len(dec_pos), chunk):
         dc = dec_cen[i:i + chunk]
         d2_tri = np.sum((dc[:, None, :] - orig_cen[None, :, :]) ** 2, axis=2)
@@ -228,6 +345,11 @@ def transfer_uv_normals(orig_pos, orig_nrm, orig_uv, dec_pos):
 
 
 def extract_orig_arrays(g_verts, g_uvs, g_norms, tris_raw):
+    """Turn index triangles into per-corner arrays.
+
+    Returns the vertex indices, positions, normals and texture coordinates. V is flipped to
+    run top to bottom. Triangles without normals get their face normal.
+    """
     t_arr = np.array(tris_raw, dtype=np.int32)
     vis = t_arr[:, :, 0]
     tis = t_arr[:, :, 1]
@@ -247,13 +369,14 @@ def extract_orig_arrays(g_verts, g_uvs, g_norms, tris_raw):
         e2 = orig_pos[:, 2] - orig_pos[:, 0]
         fn = np.cross(e1, e2)
         fl = np.linalg.norm(fn, axis=1, keepdims=True)
-        fn = fn / np.where(fl > 1e-6, fl, 1.0)
+        fn = fn / np.where(fl > DEGENERATE_NORMAL_LEN, fl, 1.0)
         orig_nrm = np.repeat(fn[:, None, :], 3, axis=1)
 
     return vis, orig_pos, orig_nrm, orig_uv
 
 
 def split_connected_tris(tris_raw):
+    """Group triangles into pieces that share vertices."""
     adj = {}
     for ti, tri in enumerate(tris_raw):
         for vi, _, _ in tri:
@@ -278,7 +401,17 @@ def split_connected_tris(tris_raw):
     return comps
 
 
+def index_mesh(g_verts, vis):
+    """Return the vertices a triangle list uses and its faces as indices into them."""
+    uniq_vi, inv = np.unique(vis.reshape(-1), return_inverse=True)
+    return g_verts[uniq_vi], inv.reshape(-1, 3).astype(np.int32)
+
+
 def decimate_part_per_component(g_verts, g_uvs, g_norms, tris_raw, per_comp_tris):
+    """Simplify each connected piece of an object to per_comp_tris triangles, keeping borders.
+
+    Returns per-corner positions, normals and texture coordinates.
+    """
     pos_chunks = []
     nrm_chunks = []
     uv_chunks = []
@@ -291,9 +424,7 @@ def decimate_part_per_component(g_verts, g_uvs, g_norms, tris_raw, per_comp_tris
             uv_chunks.append(orig_uv)
             continue
 
-        uniq_vi, inv = np.unique(vis.reshape(-1), return_inverse=True)
-        lv = g_verts[uniq_vi]
-        lf = inv.reshape(-1, 3).astype(np.int32)
+        lv, lf = index_mesh(g_verts, vis)
         simp = pyfqmr.Simplify()
         simp.setMesh(lv.astype(np.float64), lf)
         simp.simplify_mesh(target_count=int(per_comp_tris), update_rate=5,
@@ -314,29 +445,43 @@ def decimate_part_per_component(g_verts, g_uvs, g_norms, tris_raw, per_comp_tris
     return np.vstack(pos_chunks), np.vstack(nrm_chunks), np.vstack(uv_chunks)
 
 
+def weld_close_vertices(lv, lf, weld_frac):
+    """Merge vertices closer than weld_frac of the mesh's largest side.
+
+    Returns the merged vertices and faces, or the inputs unchanged when every face would
+    collapse.
+    """
+    span = float(np.max(lv.max(axis=0) - lv.min(axis=0)))
+    eps = max(span * weld_frac, WELD_MIN_EPS)
+    q = np.round(lv / eps).astype(np.int32)
+    _, uidx, qinv = np.unique(q, axis=0, return_index=True, return_inverse=True)
+    wf_cand = qinv[lf]
+    keep = (
+        (wf_cand[:, 0] != wf_cand[:, 1])
+        & (wf_cand[:, 1] != wf_cand[:, 2])
+        & (wf_cand[:, 0] != wf_cand[:, 2])
+    )
+    if np.any(keep):
+        return lv[uidx], wf_cand[keep]
+    return lv, lf
+
+
 def decimate_part_seam_safe(g_verts, g_uvs, g_norms, tris_raw, target_tris, weld_frac):
+    """Simplify an object to target_tris triangles, ignoring texture seams.
+
+    Positions are simplified alone, so a seam in the texture mapping does not hold the
+    simplifier back. Normals and texture coordinates are copied back from the original
+    afterwards. Returns per-corner positions, normals and texture coordinates.
+    """
     vis, orig_pos, orig_nrm, orig_uv = extract_orig_arrays(g_verts, g_uvs, g_norms, tris_raw)
 
     orig_n = len(tris_raw)
     if orig_n <= target_tris:
         return orig_pos, orig_nrm, orig_uv
 
-    uniq_vi, inv = np.unique(vis.reshape(-1), return_inverse=True)
-    lv = g_verts[uniq_vi]
-    lf = inv.reshape(-1, 3).astype(np.int32)
-
-    wv = lv
-    wf = lf
-    if orig_n > target_tris * 10:
-        span = float(np.max(lv.max(axis=0) - lv.min(axis=0)))
-        eps = max(span * weld_frac, 1e-4)
-        q = np.round(lv / eps).astype(np.int32)
-        _, uidx, qinv = np.unique(q, axis=0, return_index=True, return_inverse=True)
-        wf_cand = qinv[lf]
-        keep = (wf_cand[:, 0] != wf_cand[:, 1]) & (wf_cand[:, 1] != wf_cand[:, 2]) & (wf_cand[:, 0] != wf_cand[:, 2])
-        if np.any(keep):
-            wv = lv[uidx]
-            wf = wf_cand[keep]
+    wv, wf = index_mesh(g_verts, vis)
+    if orig_n > target_tris * WELD_MIN_RATIO:
+        wv, wf = weld_close_vertices(wv, wf, weld_frac)
 
     if len(wf) <= target_tris:
         sv = wv.astype(np.float32)
@@ -353,75 +498,109 @@ def decimate_part_seam_safe(g_verts, g_uvs, g_norms, tris_raw, target_tris, weld
 
     sv = sv.astype(np.float32)
     sf = sf.astype(np.int32)
-    dec_pos = sv[sf]  # (K, 3, 3)
+    dec_pos = sv[sf]
 
     dec_nrm, dec_uv = transfer_uv_normals(orig_pos, orig_nrm, orig_uv, dec_pos)
     return dec_pos, dec_nrm, dec_uv
 
 
-def stripify_triangles(tri_corners_list):
-    """Build greedy connected triangle strips from (K, 3, 8) corner attribute arrays."""
-    flat_corners = tri_corners_list.reshape(-1, 8)
-    keys = np.round(flat_corners * np.array([1e4, 1e4, 1e4, 1e3, 1e3, 1e3, 1e3, 1e3])).astype(np.int64)
-    _, uidx, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
-    uniq_v = flat_corners[uidx].astype(np.float32)
-    tris = inv.reshape(-1, 3)
+def is_degenerate(a, b, c):
+    """True when a triangle uses the same vertex twice."""
+    return a == b or b == c or a == c
 
-    # Directed edge (a, b) -> list of triangle indices where edge a->b appears.
+
+def build_edge_map(tris):
+    """Map each directed edge (a, b) to the triangles that have it, with their third vertex."""
     edge_map = {}
     for ti, (a, b, c) in enumerate(tris):
-        if a == b or b == c or a == c:
+        if is_degenerate(a, b, c):
             continue
         edge_map.setdefault((int(a), int(b)), []).append((ti, int(c)))
         edge_map.setdefault((int(b), int(c)), []).append((ti, int(a)))
         edge_map.setdefault((int(c), int(a)), []).append((ti, int(b)))
+    return edge_map
 
+
+def first_unused(candidates, used):
+    """Return the first (triangle, third vertex) pair not used yet, or (-1, -1)."""
+    for ci, opp in candidates:
+        if not used[ci]:
+            return ci, opp
+    return -1, -1
+
+
+def grow_strip(strip, edge_map, used):
+    """Extend a strip forward, keeping the alternating triangle winding the PowerVR expects."""
+    while len(strip) < STRIP_MAX_VERTS:
+        parity = (len(strip) - 3) & 1
+        if parity == 0:
+            u, v = strip[-1], strip[-2]
+        else:
+            u, v = strip[-2], strip[-1]
+        nxt_tri, nxt_v = first_unused(edge_map.get((u, v), ()), used)
+        if nxt_tri < 0:
+            # Try the edge the other way round, so a strip can carry on across a seam.
+            # The meshes are drawn without back-face culling.
+            nxt_tri, nxt_v = first_unused(edge_map.get((v, u), ()), used)
+        if nxt_tri < 0:
+            break
+        used[nxt_tri] = True
+        strip.append(nxt_v)
+
+
+def stripify_triangles(tri_corners_list):
+    """Build greedy connected triangle strips from a (K, 3, 8) array of corner values.
+
+    Returns the unique vertices and a list of strips, each a list of vertex indices.
+    """
+    flat_corners = tri_corners_list.reshape(-1, CORNER_FLOATS)
+    keys = np.round(flat_corners * np.array(VERTEX_KEY_SCALE)).astype(np.int64)
+    _, uidx, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+    uniq_v = flat_corners[uidx].astype(np.float32)
+    tris = inv.reshape(-1, 3)
+
+    edge_map = build_edge_map(tris)
     used = np.zeros(len(tris), dtype=bool)
     strips = []
 
     for ti in range(len(tris)):
         if used[ti]:
             continue
-        a, b, c = int(tris[ti, 0]), int(tris[ti, 1]), int(tris[ti, 2])
-        if a == b or b == c or a == c:
-            used[ti] = True
-            continue
         used[ti] = True
+        a, b, c = int(tris[ti, 0]), int(tris[ti, 1]), int(tris[ti, 2])
+        if is_degenerate(a, b, c):
+            continue
         strip = [a, b, c]
-
-        # Extend strip forward preserving alternating PVR triangle orientation.
-        while len(strip) < 256:
-            parity = (len(strip) - 3) & 1
-            if parity == 0:
-                u, v = strip[-1], strip[-2]
-            else:
-                u, v = strip[-2], strip[-1]
-            cand = edge_map.get((u, v), ())
-            nxt_tri = -1
-            nxt_v = -1
-            for ci, opp in cand:
-                if not used[ci]:
-                    nxt_tri = ci
-                    nxt_v = opp
-                    break
-            if nxt_tri < 0:
-                # Try reversed directed edge so shared-seam strips continue (culling is NONE).
-                for ci, opp in edge_map.get((v, u), ()):
-                    if not used[ci]:
-                        nxt_tri = ci
-                        nxt_v = opp
-                        break
-            if nxt_tri < 0:
-                break
-            used[nxt_tri] = True
-            strip.append(nxt_v)
-
+        grow_strip(strip, edge_map, used)
         strips.append(strip)
 
     return uniq_v, strips
 
 
+def make_budget(fixed, default, cap_default=True):
+    """Return a function (object name, triangle count) -> triangle budget.
+
+    fixed lists the objects with their own budget. Every other object gets default, or its
+    own count when that is smaller and cap_default is set.
+    """
+    def budget(name, orig):
+        if name in fixed:
+            if fixed[name] is KEEP_ALL:
+                return orig
+            return fixed[name]
+        if cap_default:
+            return min(orig, default)
+        return default
+
+    return budget
+
+
 def build_dense_group(g_verts, g_uvs, g_norms, parts, budget_fn, weld_frac, per_comp=False):
+    """Simplify every object of a group and join them into one (K, 3, 8) corner array.
+
+    With per_comp set, each connected piece of an object is simplified on its own, which
+    keeps small separate pieces from vanishing.
+    """
     tri_chunks = []
     for name in sorted(parts.keys()):
         raw = parts[name]
@@ -434,11 +613,14 @@ def build_dense_group(g_verts, g_uvs, g_norms, parts, budget_fn, weld_frac, per_
             dp, dn, du = decimate_part_seam_safe(g_verts, g_uvs, g_norms, raw, tgt, weld_frac)
         tri_chunks.append(np.concatenate([dp, dn, du], axis=2))
 
-    combo = np.vstack(tri_chunks).astype(np.float32)
-    return combo
+    return np.vstack(tri_chunks).astype(np.float32)
 
 
 def normalize_group_tris(tris_list):
+    """Move the groups, in place, so they stand centred on the origin with their base at y = 0.
+
+    Returns the offset that was subtracted.
+    """
     chunks = [t[:, :, :3].reshape(-1, 3) for t in tris_list if len(t)]
     all_p = np.vstack(chunks)
     mn = all_p.min(axis=0)
@@ -451,18 +633,35 @@ def normalize_group_tris(tris_list):
 
 
 def part_bounds(g_verts, raw_tris, shift):
+    """Return the lowest and highest corner of an object after the shift is subtracted."""
     vis = np.array(raw_tris, dtype=np.int32)[:, :, 0].reshape(-1)
     pts = g_verts[vis] - shift
     return pts.min(axis=0), pts.max(axis=0)
 
 
+def spinner_pivot(g_verts, parts, mast_name, arm_name, shift):
+    """Return the point a spinner turns around: the mast's centre line at the arm's height."""
+    mast_mn, mast_mx = part_bounds(g_verts, parts[mast_name], shift)
+    arm_mn, arm_mx = part_bounds(g_verts, parts[arm_name], shift)
+    return np.array([
+        0.5 * (mast_mn[0] + mast_mx[0]),
+        0.5 * (arm_mn[1] + arm_mx[1]),
+        0.5 * (mast_mn[2] + mast_mx[2]),
+    ], dtype=np.float32)
+
+
 def sh4der_dense_strip_bytes(n):
+    """Return the bytes the SH4DER-PVR dense strip path sends for a strip of n vertices."""
     tris = n - 2
-    pieces = (tris + 5) // 6
-    return 12 * pieces + SH4DER_DENSE_VTX_TEXTURED * (tris + 2 * pieces)
+    pieces = (tris + SH4DER_DENSE_TRIS_PER_PIECE - 1) // SH4DER_DENSE_TRIS_PER_PIECE
+    return SH4DER_DENSE_HEADER_BYTES * pieces + SH4DER_DENSE_VTX_TEXTURED * (tris + 2 * pieces)
 
 
 def pack_ksma_lit_stream(uniq_v, strips):
+    """Pack strips into ksma_meshr_lit words, ten per vertex, plus one padding vertex.
+
+    Returns the vertex count, the strip count, the dense strip byte count and the words.
+    """
     send_count = sum(len(s) for s in strips)
     fast_bytes = sum(sh4der_dense_strip_bytes(len(s)) for s in strips)
     words = []
@@ -483,7 +682,7 @@ def pack_ksma_lit_stream(uniq_v, strips):
             ])
             last_pos = (px, py, pz)
 
-    # Pad vertex n required by ksma_meshr_lit_put_pad.
+    # ksma_meshr_lit_put_pad needs one more vertex after the last one.
     words.extend([
         fbits(last_pos[0]), fbits(last_pos[1]), fbits(last_pos[2]), KSMA_MESHR_W,
         0, 0, 0, 0,
@@ -493,6 +692,7 @@ def pack_ksma_lit_stream(uniq_v, strips):
 
 
 def emit_lit_stream(out_lines, prefix, uniq_v, strips, tris_count):
+    """Append one mesh to the header: its size defines and its word table."""
     send_count, strip_count, fast_bytes, words = pack_ksma_lit_stream(uniq_v, strips)
     out_lines.append(f"#define {prefix}_TRIS       {tris_count}u")
     out_lines.append(f"#define {prefix}_SEND_COUNT {send_count}u")
@@ -501,36 +701,50 @@ def emit_lit_stream(out_lines, prefix, uniq_v, strips, tris_count):
     out_lines.append(f"#define {prefix}_WORDS      {len(words)}u")
     out_lines.append(f"static const uint32_t {prefix.lower()}_stream[{prefix}_WORDS] "
                      f"__attribute__((aligned(32))) = {{")
-    for i in range(0, len(words), 10):
-        chunk = ", ".join(f"0x{w:08x}u" for w in words[i:i + 10])
+    for i in range(0, len(words), STREAM_WORDS_PER_LINE):
+        chunk = ", ".join(f"0x{w:08x}u" for w in words[i:i + STREAM_WORDS_PER_LINE])
         out_lines.append(f"    {chunk},")
     out_lines.append("};")
 
 
 def emit_tex_array(out_lines, name, twid, count):
+    """Append one texture to the header as a table of 16-bit texels."""
     out_lines.append(f"static const uint16_t {name}[{count}] __attribute__((aligned(32))) = {{")
-    for i in range(0, len(twid), 12):
-        chunk = ", ".join(f"0x{int(x):04x}u" for x in twid[i:i + 12])
+    for i in range(0, len(twid), TEXELS_PER_LINE):
+        chunk = ", ".join(f"0x{int(x):04x}u" for x in twid[i:i + TEXELS_PER_LINE])
         out_lines.append(f"    {chunk},")
     out_lines.append("};")
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--asset-dir", required=True)
-    ap.add_argument("--out", required=True)
-    args = ap.parse_args()
-
-    adir = Path(args.asset_dir)
-    obj_path = adir / "tatooine-lite-pack.obj"
-    tex_dir = adir / "TEXTURE"
-
-    vap_names = set()
+def find_vaporator_names(obj_path):
+    """Return the names of all OBJ objects that belong to the vaporator."""
+    names = set()
     with obj_path.open("r", encoding="utf-8", errors="ignore") as f:
         for line in f:
             if line.startswith("o " + VAPORATOR_PREFIX):
-                vap_names.add(line[2:].strip())
+                names.add(line[2:].strip())
+    return names
 
+
+def strip_summary(label, tris, strips, with_verts):
+    """Describe one mesh for the console: triangles, strips and, if asked, vertices sent."""
+    text = f"{label}={len(tris)}t/{len(strips)}st"
+    if with_verts:
+        text += f"/{sum(len(s) for s in strips)}v"
+    return text
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--asset-dir", required=True, help="folder with the OBJ and TEXTURE/")
+    ap.add_argument("--out", required=True, help="C header to write")
+    args = ap.parse_args()
+
+    adir = Path(args.asset_dir)
+    obj_path = adir / OBJ_FILE
+    tex_dir = adir / TEXTURE_DIR
+
+    vap_names = find_vaporator_names(obj_path)
     want_all = DOME_STUCCO_OBJS | DOME_METAL_OBJS | DOME_SPINNER_OBJS | vap_names
     gv, gu, gn, parts = load_obj_parts(obj_path, want_all)
 
@@ -541,70 +755,28 @@ def main():
     vap_parts = {k: parts[k] for k in vap_body_names if k in parts}
     vap_spin_parts = {k: parts[k] for k in VAP_SPINNER_OBJS if k in parts}
 
-    def dome_stucco_budget(name, orig):
-        if name == "01._Big_Building":
-            return 1250
-        if name == "01._Big_Building.003":
-            return 280
-        return min(orig, 140)
+    dome_stucco_budget = make_budget(DOME_STUCCO_BUDGET, DOME_STUCCO_DEFAULT)
+    dome_metal_budget = make_budget(DOME_METAL_BUDGET, DOME_METAL_DEFAULT)
+    spinner_budget = make_budget(SPINNER_BUDGET, SPINNER_DEFAULT, cap_default=False)
+    vap_budget = make_budget(VAP_BUDGET, VAP_DEFAULT)
+    vap_dist_budget = make_budget(VAP_DIST_BUDGET, VAP_DIST_DEFAULT)
 
-    def dome_metal_budget(name, orig):
-        if name == "01._Big_Building.005":
-            return orig
-        if name == "01._Big_Building.004":
-            return 260
-        if name in ("01._Big_Building.008", "01._Big_Building.010"):
-            return 64
-        return min(orig, 96)
-
-    def spinner_budget(name, orig):
-        if name in ("01._Big_Building.006", "01._Metal_Prop.004"):
-            return orig
-        return 108
-
-    def vap_budget(name, orig):
-        if name == "01._Metal_Prop.003":
-            return orig
-        if name in ("01._Metal_Prop.001", "01._Metal_Prop.002"):
-            return 140
-        if name == "01._Metal_Prop.010":
-            return 380
-        return min(orig, 110)
-
-    def vap_dist_budget(name, orig):
-        if name == "01._Metal_Prop.003":
-            return orig
-        if name == "01._Metal_Prop.010":
-            return 220
-        return min(orig, 64)
-
-    t_ds = build_dense_group(gv, gu, gn, dome_stucco_parts, dome_stucco_budget, 0.005)
-    t_dm = build_dense_group(gv, gu, gn, dome_metal_parts, dome_metal_budget, 0.004)
-    t_dspin = build_dense_group(gv, gu, gn, dome_spin_parts, spinner_budget, 0.002, per_comp=True)
+    t_ds = build_dense_group(gv, gu, gn, dome_stucco_parts, dome_stucco_budget,
+                             WELD_FRAC_STUCCO)
+    t_dm = build_dense_group(gv, gu, gn, dome_metal_parts, dome_metal_budget, WELD_FRAC_METAL)
+    t_dspin = build_dense_group(gv, gu, gn, dome_spin_parts, spinner_budget, WELD_FRAC_FINE,
+                                per_comp=True)
     dome_shift = normalize_group_tris([t_ds, t_dm, t_dspin])
-
-    dmast_mn, dmast_mx = part_bounds(gv, parts["01._Big_Building.005"], dome_shift)
-    darm_mn, darm_mx = part_bounds(gv, parts["01._Big_Building.006"], dome_shift)
-    d_piv = np.array([
-        0.5 * (dmast_mn[0] + dmast_mx[0]),
-        0.5 * (darm_mn[1] + darm_mx[1]),
-        0.5 * (dmast_mn[2] + dmast_mx[2]),
-    ], dtype=np.float32)
+    d_piv = spinner_pivot(gv, parts, DOME_MAST_OBJ, DOME_ARM_OBJ, dome_shift)
     t_dspin[:, :, :3] -= d_piv
 
-    t_vp = build_dense_group(gv, gu, gn, vap_parts, vap_budget, 0.004)
-    t_vd = build_dense_group(gv, gu, gn, vap_parts, vap_dist_budget, 0.002)
-    t_vspin = build_dense_group(gv, gu, gn, vap_spin_parts, spinner_budget, 0.002, per_comp=True)
+    t_vp = build_dense_group(gv, gu, gn, vap_parts, vap_budget, WELD_FRAC_METAL)
+    t_vd = build_dense_group(gv, gu, gn, vap_parts, vap_dist_budget, WELD_FRAC_FINE)
+    t_vspin = build_dense_group(gv, gu, gn, vap_spin_parts, spinner_budget, WELD_FRAC_FINE,
+                                per_comp=True)
     vap_shift = normalize_group_tris([t_vp, t_vspin])
     t_vd[:, :, :3] -= vap_shift
-
-    vmast_mn, vmast_mx = part_bounds(gv, parts["01._Metal_Prop.003"], vap_shift)
-    varm_mn, varm_mx = part_bounds(gv, parts["01._Metal_Prop.004"], vap_shift)
-    v_piv = np.array([
-        0.5 * (vmast_mn[0] + vmast_mx[0]),
-        0.5 * (varm_mn[1] + varm_mx[1]),
-        0.5 * (vmast_mn[2] + vmast_mx[2]),
-    ], dtype=np.float32)
+    v_piv = spinner_pivot(gv, parts, VAP_MAST_OBJ, VAP_ARM_OBJ, vap_shift)
     t_vspin[:, :, :3] -= v_piv
 
     u_ds, s_ds = stripify_triangles(t_ds)
@@ -614,8 +786,8 @@ def main():
     u_vd, s_vd = stripify_triangles(t_vd)
     u_vspin, s_vspin = stripify_triangles(t_vspin)
 
-    tex_dome = bake_pbr_texture_512(tex_dir, "BLD_SP_01_RJ_BLD_TATOOINE_01")
-    tex_prop = bake_pbr_texture_512(tex_dir, "PRP_SP_01_RJ_PRP_TATOOINE_01")
+    tex_dome = bake_pbr_texture_512(tex_dir, DOME_TEXTURE)
+    tex_prop = bake_pbr_texture_512(tex_dir, PROP_TEXTURE)
     tex_sand = bake_sand_texture_256(tex_dir)
 
     lines = [
@@ -640,23 +812,22 @@ def main():
     emit_lit_stream(lines, "VAPORATOR", u_vp, s_vp, len(t_vp))
     emit_lit_stream(lines, "VAPORATOR_DIST", u_vd, s_vd, len(t_vd))
     emit_lit_stream(lines, "VAP_SPINNER", u_vspin, s_vspin, len(t_vspin))
-    emit_tex_array(lines, "tatooine_tex_dome", tex_dome, 512 * 512)
-    emit_tex_array(lines, "tatooine_tex_prop", tex_prop, 512 * 512)
-    emit_tex_array(lines, "tatooine_tex_sand", tex_sand, 256 * 256)
+    emit_tex_array(lines, "tatooine_tex_dome", tex_dome, PBR_SIDE * PBR_SIDE)
+    emit_tex_array(lines, "tatooine_tex_prop", tex_prop, PBR_SIDE * PBR_SIDE)
+    emit_tex_array(lines, "tatooine_tex_sand", tex_sand, SAND_SIDE * SAND_SIDE)
     lines.append("#endif")
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    print(
-        f"Baked dense Tatooine: "
-        f"dome_stucco={len(t_ds)}t/{len(s_ds)}st/{sum(len(s) for s in s_ds)}v, "
-        f"dome_metal={len(t_dm)}t/{len(s_dm)}st/{sum(len(s) for s in s_dm)}v, "
-        f"dome_spin={len(t_dspin)}t/{len(s_dspin)}st, "
-        f"vaporator={len(t_vp)}t/{len(s_vp)}st/{sum(len(s) for s in s_vp)}v, "
-        f"vap_dist={len(t_vd)}t/{len(s_vd)}st, "
-        f"vap_spin={len(t_vspin)}t/{len(s_vspin)}st"
-    )
+    print("Baked dense Tatooine: " + ", ".join([
+        strip_summary("dome_stucco", t_ds, s_ds, True),
+        strip_summary("dome_metal", t_dm, s_dm, True),
+        strip_summary("dome_spin", t_dspin, s_dspin, False),
+        strip_summary("vaporator", t_vp, s_vp, True),
+        strip_summary("vap_dist", t_vd, s_vd, False),
+        strip_summary("vap_spin", t_vspin, s_vspin, False),
+    ]))
 
 
 if __name__ == "__main__":

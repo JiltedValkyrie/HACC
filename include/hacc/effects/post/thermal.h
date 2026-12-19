@@ -1,7 +1,7 @@
 /*
  * HACC Effect (Material Function): Inverted Color-Clamp Thermal Contours + Bloom.
  *
- * File: include/hacc/effects/thermal.h
+ * File: include/hacc/effects/post/thermal.h
  * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
  * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
  *
@@ -14,16 +14,22 @@
 #ifndef HACC_EFFECTS_THERMAL_H
 #define HACC_EFFECTS_THERMAL_H
 
-#include "../math/blend_alu.h"
-#include "../math/compare.h"
-#include "../math/sample.h"
+#include <stdint.h>
+#include "../../math/blend_alu.h"
+#include "../../math/compare.h"
+#include "../../math/sample.h"
 
 #ifdef _arch_dreamcast
+/* State of the thermal pass: the blend headers and a sampler on the scene texture. */
 typedef struct hacc_fx_thermal {
     hacc_alu_t     alu;
     hacc_sampler_t samp;
 } hacc_fx_thermal_t;
 
+/*
+ * Set the pass up on scene_tex, an RGB565 non-twiddled texture of tex_w by tex_h that
+ * holds the rendered scene. Call at load time.
+ */
 static inline void hacc_fx_thermal_init(hacc_fx_thermal_t *fx,
                                         pvr_ptr_t scene_tex,
                                         int tex_w,
@@ -35,6 +41,15 @@ static inline void hacc_fx_thermal_init(hacc_fx_thermal_t *fx,
                       PVR_FILTER_BILINEAR, PVR_UVCLAMP_UV);
 }
 
+/*
+ * Draw the scene in negative with hard colour steps, like a heat camera, plus a glow on
+ * its bright parts, as a w by h rectangle. Call inside an open scene; it opens and closes
+ * the opaque and the translucent list itself.
+ *   u_max, v_max        texture coordinates of the far corner of the scene picture
+ *   clamp_lo, clamp_hi  colour clamp limits; setting lo above hi makes the hard steps
+ *   bloom_thr           ARGB level that a pixel must pass to glow
+ * The chip's colour clamp is set for this pass and opened again before returning.
+ */
 static inline void hacc_fx_thermal_emit(const hacc_fx_thermal_t *fx,
                                         float w,
                                         float h,

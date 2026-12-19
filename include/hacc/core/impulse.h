@@ -17,30 +17,53 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "types.h"
 
+/* Number of virtual registers (%r2..%r5) in one bank. */
 #define HACC_VREG_MAX                4u
+
+/* Longest wait for one micro-kick to finish before it is reported as failed. */
 #define HACC_IMPULSE_KICK_TIMEOUT_US 200000u
+
+/* PVR_FB_CFG_2 values for an RGB565 and an ARGB8888 render target. */
 #define HACC_IMPULSE_CFG2_565        0x00000001u
 #define HACC_IMPULSE_CFG2_8888       0x00000006u
 
+/* Bit that PVR_RENDER_ADDR needs set when the target is a texture. */
+#define HACC_IMPULSE_RENDER_ADDR_TEX (1u << 24)
+
+/* Bytes in one RGB565 pixel, and bytes in one unit of PVR_RENDER_MODULO. */
+#define HACC_IMPULSE_BYTES_PER_PX    2u
+#define HACC_IMPULSE_MODULO_UNIT     8u
+
+/* A tile is 32 pixels tall: add 31 and shift by 5 to round a height up to whole tiles. */
+#define HACC_IMPULSE_TILE_ROUND      31u
+#define HACC_IMPULSE_TILE_SHIFT      5u
+
+/* Bit of PVR_CHEAP_SHADOW that turns the shadow multiplier on. */
+#define HACC_IMPULSE_SHADOW_EN_SHIFT 8u
+
+/* Largest value of an 8-bit channel. */
+#define HACC_IMPULSE_U8_MAX          255u
+
 /* Convert 64-bit interleaved VRAM texture address to PVR_RENDER_ADDR format (BIT 24 set). */
 static inline uint32_t hacc_impulse_rtt_addr(uint32_t vram_ptr_u32, uint32_t ram_int_base) {
-    return (vram_ptr_u32 - ram_int_base) | (1u << 24);
+    return (vram_ptr_u32 - ram_int_base) | HACC_IMPULSE_RENDER_ADDR_TEX;
 }
 
 /* Compute PVR_RENDER_MODULO for 16-bit RGB565 stride in pixels (64-bit units). */
 static inline uint32_t hacc_impulse_rtt_modulo_565(uint32_t stride_px) {
-    return (stride_px * 2u) / 8u;
+    return (stride_px * HACC_IMPULSE_BYTES_PER_PX) / HACC_IMPULSE_MODULO_UNIT;
 }
 
 /* Compute 32-pixel tile rows needed to cover height + 2 PVR-021 guard rows. */
 static inline uint32_t hacc_impulse_tile_rows_pvr021(uint32_t h) {
-    return (h + 2u + 31u) >> 5;
+    return (h + HACC_PVR021_GUARD_ROWS + HACC_IMPULSE_TILE_ROUND) >> HACC_IMPULSE_TILE_SHIFT;
 }
 
 /* Encode PVR_CHEAP_SHADOW register value: bit 8 enable, bits 7..0 scale factor. */
 static inline uint32_t hacc_impulse_cheap_shadow_reg(bool enable, uint8_t scale_u8) {
-    return ((enable ? 1u : 0u) << 8) | (uint32_t)scale_u8;
+    return ((enable ? 1u : 0u) << HACC_IMPULSE_SHADOW_EN_SHIFT) | (uint32_t)scale_u8;
 }
 
 /* Clamp an 8-bit scalar channel to [lo, hi]. */
@@ -56,13 +79,13 @@ static inline uint8_t hacc_impulse_clamp_u8(uint8_t v, uint8_t lo, uint8_t hi) {
 
 /* Portable Holly 2.42 4-register expression: sat((r0 * kbyte(r1)) >> 8 + sat_sub(r2, r3)). */
 static inline uint8_t hacc_impulse_eval_vreg4_u8(uint8_t r0, uint8_t r1, uint8_t r2, uint8_t r3) {
-    const uint32_t k1 = (uint32_t)r1 + (r1 == 255u);
+    const uint32_t k1 = (uint32_t)r1 + (r1 == HACC_IMPULSE_U8_MAX);
     const uint32_t mul = ((uint32_t)r0 * k1) >> 8;
     const uint32_t diff = (r2 > r3) ? ((uint32_t)r2 - (uint32_t)r3) : 0u;
     const uint32_t sum = mul + diff;
 
-    if (sum > 255u) {
-        return 255u;
+    if (sum > HACC_IMPULSE_U8_MAX) {
+        return (uint8_t)HACC_IMPULSE_U8_MAX;
     }
     return (uint8_t)sum;
 }
@@ -70,15 +93,17 @@ static inline uint8_t hacc_impulse_eval_vreg4_u8(uint8_t r0, uint8_t r1, uint8_t
 /* Portable modifier-volume 1-bit hardware if/else selector. */
 static inline uint8_t hacc_impulse_modvol_select_u8(uint8_t outside_val,
                                                     uint8_t inside_val,
-                                                    int inside_flag) {
-    return inside_flag ? inside_val : outside_val;
+                                                    bool inside) {
+    if (inside) {
+        return inside_val;
+    }
+    return outside_val;
 }
 
 #ifdef _arch_dreamcast
 #include <kos.h>
 #include <arch/timer.h>
 #include <dc/asic.h>
-#include "types.h"
 #include "sq.h"
 #include "pass.h"
 #include "sh4der_pvrx.h"
@@ -95,6 +120,7 @@ typedef struct hacc_vreg {
     uint32_t  bytes;
 } hacc_vreg_t;
 
+/* The virtual registers in use, in order from %r2. */
 typedef struct hacc_vreg_bank {
     hacc_vreg_t reg[HACC_VREG_MAX];
     uint32_t    count;
@@ -112,9 +138,10 @@ typedef struct hacc_impulse {
     uint32_t                 old_cmax;
     uint32_t                 old_shadow;
     asic_evt_handler_entry_t prev_evt;
-    int                      active;
+    bool                     active;
 } hacc_impulse_t;
 
+/* Counts finished renders. The render-done interrupt adds one for each. */
 static volatile uint32_t hacc_impulse_kick_done_ = 0u;
 
 static inline void hacc_impulse_evt_cb_(uint32_t code, void *data) {
@@ -123,20 +150,29 @@ static inline void hacc_impulse_evt_cb_(uint32_t code, void *data) {
     hacc_impulse_kick_done_++;
 }
 
-/* Allocate a virtual VRAM register (RGB565 NONTWIDDLED, h+2 rows for PVR-021). */
-static inline int hacc_vreg_alloc(hacc_vreg_t *vr, uint32_t w, uint32_t h) {
-    const uint32_t bytes = w * (h + 2u) * 2u;
+/* Mark a virtual register as holding no texture. */
+static inline void hacc_vreg_clear_(hacc_vreg_t *vr) {
+    vr->tex = NULL;
+    vr->w = 0u;
+    vr->h = 0u;
+    vr->stride_px = 0u;
+    vr->render_addr = 0u;
+    vr->render_mod = 0u;
+    vr->bytes = 0u;
+}
+
+/*
+ * Allocate a w x h virtual register in video memory: RGB565, not twiddled, with the
+ * PVR-021 guard rows added. Returns true on success. Returns false and clears vr when
+ * video memory is full.
+ */
+static inline bool hacc_vreg_alloc(hacc_vreg_t *vr, uint32_t w, uint32_t h) {
+    const uint32_t bytes = w * (h + HACC_PVR021_GUARD_ROWS) * HACC_IMPULSE_BYTES_PER_PX;
     pvr_ptr_t tex = pvr_mem_malloc(bytes);
 
     if (!tex) {
-        vr->tex = NULL;
-        vr->w = 0u;
-        vr->h = 0u;
-        vr->stride_px = 0u;
-        vr->render_addr = 0u;
-        vr->render_mod = 0u;
-        vr->bytes = 0u;
-        return 0;
+        hacc_vreg_clear_(vr);
+        return false;
     }
     vr->tex = tex;
     vr->w = w;
@@ -145,7 +181,7 @@ static inline int hacc_vreg_alloc(hacc_vreg_t *vr, uint32_t w, uint32_t h) {
     vr->render_addr = hacc_impulse_rtt_addr((uint32_t)(uintptr_t)tex, PVR_RAM_INT_BASE);
     vr->render_mod = hacc_impulse_rtt_modulo_565(w);
     vr->bytes = bytes;
-    return 1;
+    return true;
 }
 
 /* Free a virtual VRAM register and clear its descriptor. */
@@ -153,13 +189,7 @@ static inline void hacc_vreg_free(hacc_vreg_t *vr) {
     if (vr->tex) {
         pvr_mem_free(vr->tex);
     }
-    vr->tex = NULL;
-    vr->w = 0u;
-    vr->h = 0u;
-    vr->stride_px = 0u;
-    vr->render_addr = 0u;
-    vr->render_mod = 0u;
-    vr->bytes = 0u;
+    hacc_vreg_clear_(vr);
 }
 
 /* Compile a point-sampled RGB565 NONTWIDDLED header reading a virtual VRAM register. */
@@ -203,7 +233,7 @@ static inline void hacc_impulse_begin(hacc_impulse_t *imp) {
     sh4der_pvrx_wait_hook(0);
     imp->prev_evt = asic_evt_set_handler(ASIC_EVT_PVR_RENDERDONE_TSP,
                                          hacc_impulse_evt_cb_, NULL);
-    imp->active = 1;
+    imp->active = true;
 }
 
 /* Hot-swap global COLOR_CLAMP min/max registers between micro-kicks. */
@@ -217,21 +247,27 @@ static inline void hacc_impulse_set_cheap_shadow(bool enable, uint8_t scale_u8) 
     PVR_SET(PVR_CHEAP_SHADOW, hacc_impulse_cheap_shadow_reg(enable, scale_u8));
 }
 
-/* Re-fire last TA scene into virtual VRAM register dst without resubmitting geometry. */
-static inline int hacc_impulse_kick_rtt(hacc_impulse_t *imp,
-                                        const hacc_vreg_t *dst,
-                                        uint32_t *kick_us_out) {
+/*
+ * Render the last submitted scene again into virtual register dst, without sending the
+ * geometry a second time. Call it between hacc_impulse_begin and hacc_impulse_end.
+ * kick_us_out, when not null, receives the time the render took in microseconds. Returns
+ * true on success, or false when the render did not finish within
+ * HACC_IMPULSE_KICK_TIMEOUT_US.
+ */
+static inline bool hacc_impulse_kick_rtt(hacc_impulse_t *imp,
+                                         const hacc_vreg_t *dst,
+                                         uint32_t *kick_us_out) {
     uint32_t before;
     uint64_t t0;
     uint64_t t1;
-    int ok = 1;
+    bool ok = true;
 
     (void)imp;
     PVR_SET(PVR_RENDER_ADDR, dst->render_addr);
     PVR_SET(PVR_RENDER_ADDR_2, dst->render_addr);
     PVR_SET(PVR_RENDER_MODULO, dst->render_mod);
     PVR_SET(PVR_PCLIP_X, ((dst->w - 1u) << 16) | 0u);
-    PVR_SET(PVR_PCLIP_Y, (((dst->h + 2u) - 1u) << 16) | 0u);
+    PVR_SET(PVR_PCLIP_Y, (((dst->h + HACC_PVR021_GUARD_ROWS) - 1u) << 16) | 0u);
     PVR_SET(PVR_FB_CFG_2, HACC_IMPULSE_CFG2_565);
 
     before = hacc_impulse_kick_done_;
@@ -239,7 +275,7 @@ static inline int hacc_impulse_kick_rtt(hacc_impulse_t *imp,
     PVR_SET(PVR_ISP_START, PVR_ISP_START_GO);
     while (hacc_impulse_kick_done_ == before) {
         if ((timer_us_gettime64() - t0) >= HACC_IMPULSE_KICK_TIMEOUT_US) {
-            ok = 0;
+            ok = false;
             break;
         }
     }
@@ -268,7 +304,7 @@ static inline void hacc_impulse_end(hacc_impulse_t *imp) {
     asic_evt_set_handler(ASIC_EVT_PVR_RENDERDONE_TSP,
                          imp->prev_evt.hdl, imp->prev_evt.data);
     sh4der_pvrx_wait_hook(1);
-    imp->active = 0;
+    imp->active = false;
 }
 
 /* Submit a 2-triangle modifier volume rectangle covering [x0..x1] x [y0..y1] at z_front. */

@@ -10,7 +10,7 @@ Code is partitioned into four non-circular layers under `include/hacc/hacc.h` (s
 
 - **`core/` (`types.h`, `sq.h`, `asm.h`, `pass.h`)**: Register masks, store-queue (`SQ`) 32-byte packet emitters (including `ksma_sqsend_rec_t` for `oargb`), inline `HACC-ASM` bytecode/VM ops, and tilecut RTT pass guards.
 - **`math/` (`blend_alu.h`, `compare.h`, `sample.h`, `lut_pal.h`, `yuv_signed.h`, `trig_bump.h`, `fog_ramp.h`, `mip_blur.h`)**: Atomic Holly ALU operations matching **KOSMOS Designer** graph nodes 1-to-1.
-- **`effects/` (`cel_ink.h`, `vol_cloud.h`, `bloom.h`, `neon_edge.h`, `thermal.h`)**: Composable UE5-style Material Functions built purely from `core/` and `math/`.
+- **`effects/` (`post/` for screen effects, `volume/` for clouds, `material/` for surface toon shading)**: Composable UE5-style Material Functions built purely from `core/` and `math/`.
 - **`graph/` (`node_meta.h`, `tools/hacc_nodes.json`)**: Machine-readable node schemas, typed pins, and GPU TSP/VRAM budget metadata for KOSMOS Designer.
 
 ## 2. Register Model

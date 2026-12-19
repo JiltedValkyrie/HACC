@@ -64,16 +64,16 @@ Verified on retail `Holly 2.42` (`ta_errs = 0 0 0 0 0 0`, clean exit):
 HACC separates bare-metal GPU primitives, composable Material Functions, and node-graph metadata cleanly across four layers (`include/hacc/hacc.h`):
 
 - **Visual Graph & Material Functions (`tools/hacc_nodes.json`, `include/hacc/graph/node_meta.h`)**: 26-node UE5-style catalog for **KOSMOS Designer** covering `core` IO, `math` ALU nodes, `effects` Material Functions (`CelInk`, `VolumetricCloud`, `BrightPassBloom`, `NeonEdge`, `ThermalRemap`), and `CustomHaccAsm` inline assembly nodes with pin types, register allocations, layer counts, and RTT spill tracking.
-- **GLSL-Style `.hacc` + Inline `hacc_asm(...)` (`shaders/*.hacc`, `include/hacc/core/asm.h`)**: Surface-expression `.hacc` sources (`cel_ink.hacc`, `vol_cloud.hacc`) and CUDA PTX-style inline bare-metal `hacc_asm(...)` blocks (`custom_inline_asm.hacc`) lower directly to Holly TSP / `SQ` packets with zero runtime parser overhead.
+- **GLSL-Style `.hacc` + Inline `hacc_asm(...)` (`docs/language/examples/`, `include/hacc/core/asm_text.h`)**: Sample surface-expression `.hacc` sources (`cel_ink.hacc`, `vol_cloud.hacc`, `custom_inline_asm.hacc`), and in C the CUDA PTX-style `hacc_asm(text, &prog, inputs...)`, which reads assembly text once at load time and builds a `hacc_asm_insn_t` program for Holly TSP / `SQ` packets, so no text is parsed in the frame loop.
 
 ## Repository Layout
 
-- [`include/hacc/hacc.h`](include/hacc/hacc.h): Umbrella header (backwards-compatible shims remain at [`include/hacc_shaders.h`](include/hacc_shaders.h) and [`include/hacc_vm.h`](include/hacc_vm.h)).
+- [`include/hacc/hacc.h`](include/hacc/hacc.h): Umbrella header that pulls in all modules.
 - [`include/hacc/core/`](include/hacc/core/types.h): [`types.h`](include/hacc/core/types.h), [`sq.h`](include/hacc/core/sq.h), [`asm.h`](include/hacc/core/asm.h), [`pass.h`](include/hacc/core/pass.h) — register file, 32-byte `SQ` emitters, HACC-ASM opcodes & interpreter, RTT tilecut pass guards.
 - [`include/hacc/math/`](include/hacc/math/blend_alu.h): [`blend_alu.h`](include/hacc/math/blend_alu.h), [`compare.h`](include/hacc/math/compare.h), [`sample.h`](include/hacc/math/sample.h), [`lut_pal.h`](include/hacc/math/lut_pal.h), [`yuv_signed.h`](include/hacc/math/yuv_signed.h), [`trig_bump.h`](include/hacc/math/trig_bump.h), [`fog_ramp.h`](include/hacc/math/fog_ramp.h), [`mip_blur.h`](include/hacc/math/mip_blur.h).
-- [`include/hacc/effects/`](include/hacc/effects/cel_ink.h): [`cel_ink.h`](include/hacc/effects/cel_ink.h), [`vol_cloud.h`](include/hacc/effects/vol_cloud.h), [`bloom.h`](include/hacc/effects/bloom.h), [`neon_edge.h`](include/hacc/effects/neon_edge.h), [`thermal.h`](include/hacc/effects/thermal.h).
+- [`include/hacc/effects/`](include/hacc/effects/): `post/` (cel_ink, bloom_wide, neon_edge, thermal), `volume/` (vol_cloud), `material/` (cel_shade, cel_outline).
 - [`include/hacc/graph/node_meta.h`](include/hacc/graph/node_meta.h) & [`tools/hacc_nodes.json`](tools/hacc_nodes.json): KOSMOS Designer node schemas and TSP budget metadata.
-- [`shaders/`](shaders/cel_ink.hacc): [`cel_ink.hacc`](shaders/cel_ink.hacc), [`vol_cloud.hacc`](shaders/vol_cloud.hacc), [`custom_inline_asm.hacc`](shaders/custom_inline_asm.hacc).
+- [`include/hacc/effects/`](include/hacc/effects/) is the C code that runs. [`docs/language/examples/`](docs/language/examples/) holds sample `.hacc` files written in the shader language; nothing compiles them yet: [`cel_ink.hacc`](docs/language/examples/post/cel_ink.hacc), [`vol_cloud.hacc`](docs/language/examples/volume/vol_cloud.hacc), [`custom_inline_asm.hacc`](docs/language/examples/asm/custom_inline_asm.hacc).
 - [`examples/anime_fight_60fps/main.c`](examples/anime_fight_60fps/main.c) & [`examples/shader_demo_60fps/main.c`](examples/shader_demo_60fps/main.c): Locked 60 FPS Dreamcast demos.
 - [`probes/`](probes/04_alu_extended/main.c): Retail hardware probes `01_alu_proof`, `02_shader_doors`, `03_shader_vm`, `04_alu_extended`.
 - [`tests/test_hacc_asm.c`](tests/test_hacc_asm.c): Portable host reference & HACC-ASM test suite.
@@ -99,7 +99,7 @@ Run portable host unit tests with zero external dependencies (requires `gcc` or 
 make test-host
 ```
 
-Build all Dreamcast demos and hardware probes (requires [KallistiOS](https://github.com/KallistiOS/KallistiOS) `environ.sh` sourced). Fetch the pinned `SH4DER-PVR` (`e3006d5`), `kosmaths` (`c9ca408`), and `sh4zam` (`60eda9e`) build dependencies on demand with `make deps`:
+Build all Dreamcast demos and hardware probes (requires [KallistiOS](https://github.com/KallistiOS/KallistiOS) `environ.sh` sourced). Fetch the pinned `SH4DER-PVR` (`a2059d3`), `kosmaths` (`e119f73`), and `sh4zam` (`60eda9e`) build dependencies on demand with `make deps`:
 
 ```sh
 make deps

@@ -10,7 +10,7 @@ Every header in `include/hacc/` belongs strictly to one layer:
 
 1. **`core/`**: Types, register masks, store-queue (`SQ`) packet emitters, bare-metal HACC-ASM opcodes, tilecut RTT pass boundaries (`pass.h`), and the Impulse Engine (`impulse.h`: bare-metal `PVR_ISP_START` micro-kick virtual register bank `R2..R5` and modifier-volume 2-parameter branching). Never depends on `math/` or `effects/`.
 2. **`math/`**: Atomic Holly ALU operations (`blend_alu.h`, `lut_pal.h`, `yuv_signed.h`, `trig_bump.h`, `fog_ramp.h`, `mip_blur.h`, `compare.h`, `sample.h`). Every visual math node in **KOSMOS Designer** maps 1-to-1 to a function here.
-3. **`effects/`**: Composable Unreal-style **Material Functions** (`cel_ink.h`, `vol_cloud.h`, `bloom.h`, `bloom_wide.h`, `neon_edge.h`, `thermal.h`) built from `core/` and `math/` primitives.
+3. **`effects/`**: Composable Unreal-style **Material Functions** (`effects/post/` for full-screen passes: `cel_ink.h`, `bloom_wide.h`, `neon_edge.h`, `thermal.h`; `effects/volume/vol_cloud.h`; `effects/material/` for toon shading: `cel_shade.h`, `cel_outline.h`) built from `core/` and `math/` primitives.
 4. **`graph/`**: Visual graph descriptors (`node_meta.h`), pin types, and live GPU layer/microsecond budget estimators for **KOSMOS Designer**.
 
 ## 2. Holly 2.42 6-Register File
@@ -44,18 +44,46 @@ Exact Holly TSP arithmetic:
 
 ## 3. Bare-Metal HACC-ASM & Impulse Engine Syntax
 
-HACC supports GLSL-like `.hacc` surface expressions alongside inline bare-metal `hacc_asm(...)` blocks inspired by NVIDIA PTX inline assembly:
+HACC supports GLSL-like `.hacc` surface expressions alongside inline bare-metal `hacc_asm(...)` blocks inspired by NVIDIA PTX inline assembly. `hacc_asm` (`include/hacc/core/asm_text.h`) reads the assembly text once, at load time, and builds a `hacc_asm_insn_t` program. The program then runs every frame with `hacc_asm_exec_quad` or `hacc_asm_emit_quad`, so no text is parsed in the frame loop.
 
 ```c
-hacc_asm(
-    "mov.r0    %r0, %1;"
-    "fma.r0    %r0, %1, %2, %3;"
-    "lut.pal8  %r1, %4, bank0;"
-    "mul.r0.r1 %0, %r0, %r1;"
-    : "=r0"(out)
-    : "tex"(texA), "c"(gain), "o"(bias), "tex"(texB)
-);
+hacc_asm_prog_t prog;
+
+if (!hacc_asm("mov.r0    %r0, %1;"
+              "fma.r0    %r0, %1, %2, %3;"
+              "lut.pal8  %r1, %4, bank0;"
+              "mul.r0.r1 %0, %r0, %r1;",
+              &prog,
+              HACC_ASM_IN_TEX(texA, PVR_TXRFMT_RGB565), HACC_ASM_IN_C(gain),
+              HACC_ASM_IN_O(bias), HACC_ASM_IN_TEX(texB, 0))) {
+    printf("%lu:%lu: %s
+", (unsigned long)prog.err.line,
+           (unsigned long)prog.err.col, prog.err.msg);
+}
+
+hacc_asm_exec_quad(prog.insn, prog.count, w, h);    /* every frame */
 ```
+
+How the text binds to C values:
+
+| In the text | Meaning |
+| --- | --- |
+| `%r0`, `%r1` | The two on-chip accumulation registers |
+| `%0` | The program output, which is always `%r0` |
+| `%1`, `%2`, ... | The inputs listed after `&prog`, in order |
+| `255`, `0xff808080` | A number written in place of a colour or offset input |
+| `bank0`..`bank3` | A `PAL8BPP` palette bank |
+
+| Input macro | Binds |
+| --- | --- |
+| `HACC_ASM_IN_TEX(tex, fmt)` | A texture pointer and its `PVR_TXRFMT_*` format |
+| `HACC_ASM_IN_C(argb)` | A constant colour: a source, or the `fma.r0` scale |
+| `HACC_ASM_IN_O(oargb)` | The constant offset that `fma.r0` adds |
+| `HACC_ASM_IN_VREG(vr)` | The `RGB565` texture behind a virtual register (`hacc_vreg_t`, `%r2..%r5`) |
+
+Each statement is a mnemonic, its operands separated by commas, and a closing `;`. A mnemonic already fixes its registers, so the register operands may be left out all together: `mul.r0 %r0, %2;` and `mul.r0 %2;` build the same instruction. Only `lut.pal8` needs its destination, because the destination picks the register.
+
+`hacc_asm` returns `true` on success. On a mistake it returns `false`, leaves `prog.count` at `0`, and fills `prog.err` with an error code (`HACC_ASM_ERR_*`), the line and column of the bad word (both start at 1), and a message. A program holds at most `HACC_ASM_PROG_MAX` (32) instructions.
 
 6-register Impulse Engine multi-kick pattern (`(R0 * R1) + sat_sub(R2, R3)`):
 
@@ -65,40 +93,45 @@ hacc_impulse_set_clamp(0x00404040u, 0x00808080u);   /* swap.clamp */
 hacc_impulse_kick_rtt(&imp, &vr_r3, &kick_us);      /* kick.vreg %r3 (zero TA resubmit) */
 hacc_impulse_end(&imp);
 
-hacc_asm(
-    "mov.r0    %r0, %1;"          /* R0 = 200 */
-    "mul.r0    %r0, %2;"          /* R0 = (200 * 128) >> 8 */
-    "mov.r1    %r1, %3;"          /* R1 = sample(%r2) */
-    "inv.r1    %r1;"
-    "add.r1    %r1, %4;"          /* R1 = inv(R2) + sample(%r3) */
-    "inv.r1    %r1;"              /* R1 = sat_sub(R2, R3) */
-    "add.r0.r1 %0, %r0, %r1;"     /* R0 = (R0 * R1) + sat_sub(R2, R3) */
-    : "=r0"(out)
-    : "c"(200), "c"(128), "vreg"(vr_r2), "vreg"(vr_r3)
-);
+hacc_asm("mov.r0    %r0, %1;"          /* R0 = 200 */
+         "mul.r0    %r0, %2;"          /* R0 = (200 * 128) >> 8 */
+         "mov.r1    %r1, %3;"          /* R1 = sample(%r2) */
+         "inv.r1    %r1;"
+         "add.r1    %r1, %4;"          /* R1 = inv(R2) + sample(%r3) */
+         "inv.r1    %r1;"              /* R1 = sat_sub(R2, R3) */
+         "add.r0.r1 %0, %r0, %r1;",    /* R0 = (R0 * R1) + sat_sub(R2, R3) */
+         &prog,
+         HACC_ASM_IN_C(200), HACC_ASM_IN_C(128),
+         HACC_ASM_IN_VREG(vr_r2), HACC_ASM_IN_VREG(vr_r3));
 ```
 
-Core HACC-ASM & Impulse mnemonics:
+Mnemonics that `hacc_asm` text accepts. `src` is a texture input, a colour input or a number. The operands in square brackets are the register operands a statement may leave out.
 
 | Mnemonic | Semantics | Holly Silicon Path |
 | --- | --- | --- |
-| `mov.r0 dst, tex` | Load texture into `R0` | `OP_POLY`, `REPLACE` |
-| `fma.r0 dst, tex, argb, oargb` | `clamp(tex * argb + oargb)` in 1 layer | `cxt.gen.specular = true` + `oargb` |
-| `mul.r0 src` | `R0 = (R0 * k(src)) >> 8` | `ZERO, DESTCOLOR` (`R0`) |
-| `add.r0 src` | `R0 = clamp(R0 + src)` | `ONE, ONE` (`R0`) |
-| `sub.r0 src` | `R0 = max(R0 - src, 0)` | `INVDEST` + `ADD` + `INVDEST` |
-| `inv.r0` | `R0 = 255 - R0` | `INVDESTCOLOR, ZERO` (`R0`) |
-| `shl1.r0` | `R0 = clamp(R0 * 2)` | `DESTCOLOR, ONE` (`R0`) |
-| `mov.r1 tex` | Load texture into `ACC2` | `ONE, ZERO` (`dst=ACC2`) |
-| `mul.r1 src` | `ACC2 = (ACC2 * k(src)) >> 8` | `ZERO, DESTCOLOR` (`dst=ACC2`) |
-| `add.r1 src` | `ACC2 = clamp(ACC2 + src)` | `ONE, ONE` (`dst=ACC2`) |
-| `inv.r1` | `ACC2 = 255 - ACC2` | `INVDESTCOLOR, ZERO` (`dst=ACC2`) |
-| `add.r0.r1` | `R0 = clamp(R0 + ACC2)` | `ONE, ONE` (`src=ACC2, dst=R0`) |
-| `mul.r0.r1` | `R0 = (R0 * k(ACC2)) >> 8` | `ZERO, DESTCOLOR` (`src=ACC2, dst=R0`) |
-| `sub.r0.r1` | `R0 = max(R0 - ACC2, 0)` | `inv.r0` -> `add.r0.r1` -> `inv.r0` |
+| `mov.r0 [%r0,] src` | Load `src` into `R0` | `OP_POLY`, `REPLACE` |
+| `fma.r0 [%r0,] tex, argb, oargb` | `clamp(tex * argb + oargb)` in 1 layer | `cxt.gen.specular = true` + `oargb` |
+| `mul.r0 [%r0,] src` | `R0 = (R0 * k(src)) >> 8` | `ZERO, DESTCOLOR` (`R0`) |
+| `add.r0 [%r0,] src` | `R0 = clamp(R0 + src)` | `ONE, ONE` (`R0`) |
+| `sub.r0 [%r0,] src` | `R0 = max(R0 - src, 0)` | `INVDEST` + `ADD` + `INVDEST` |
+| `inv.r0 [%r0]` | `R0 = 255 - R0` | `INVDESTCOLOR, ZERO` (`R0`) |
+| `shl1.r0 [%r0]` | `R0 = clamp(R0 * 2)` | `DESTCOLOR, ONE` (`R0`) |
+| `mov.r1 [%r1,] src` | Load `src` into `ACC2` | `ONE, ZERO` (`dst=ACC2`) |
+| `mul.r1 [%r1,] src` | `ACC2 = (ACC2 * k(src)) >> 8` | `ZERO, DESTCOLOR` (`dst=ACC2`) |
+| `add.r1 [%r1,] src` | `ACC2 = clamp(ACC2 + src)` | `ONE, ONE` (`dst=ACC2`) |
+| `inv.r1 [%r1]` | `ACC2 = 255 - ACC2` | `INVDESTCOLOR, ZERO` (`dst=ACC2`) |
+| `add.r0.r1 [%0, %r0, %r1]` | `R0 = clamp(R0 + ACC2)` | `ONE, ONE` (`src=ACC2, dst=R0`) |
+| `mul.r0.r1 [%0, %r0, %r1]` | `R0 = (R0 * k(ACC2)) >> 8` | `ZERO, DESTCOLOR` (`src=ACC2, dst=R0`) |
+| `sub.r0.r1 [%0, %r0, %r1]` | `R0 = max(R0 - ACC2, 0)` | `inv.r0` -> `add.r0.r1` -> `inv.r0` |
+| `lut.pal8 dst, tex, bankN` | Load `tex` through palette bank `N` into `dst` (`%r0` or `%r1`) | `PAL8BPP` bank LUT; `mov.r0` or `mov.r1` |
+| `div.pal8 [%0, %r0,] tex` | `R0 = R0 * recip_lut[tex]`; the bank comes from the format of `tex` | `PAL8BPP` bank LUT + `ZERO, DESTCOLOR` |
+
+The mnemonics below name operations that are C calls, not instructions in a `hacc_asm_insn_t` program. `hacc_asm` text refuses them with `HACC_ASM_ERR_UNSUPPORTED`; call the function in the right-hand column instead.
+
+| Mnemonic | Semantics | Holly Silicon Path |
+| --- | --- | --- |
 | `mask.a0 src` | Broadcast `R0.a` as weight | `DESTALPHA` / `INVDESTALPHA` (`R0`) |
 | `mask.a1 src` | Broadcast `ACC2.a` as weight | `DESTALPHA` / `INVDESTALPHA` / `SRCALPHA` (`ACC2`) |
-| `div.pal8 num, denom` | `num * recip_lut[denom]` | `PAL8BPP` bank LUT + `ZERO, DESTCOLOR` |
 | `mat3.yuv tex` | Signed `U/V` (`-128..+127`) 3x3 decode | `PVR_TXRFMT_YUV422` |
 | `bump.trig tex, k123q` | `K1 + K2*sin(S) + K3*cos(S)*cos(R-Q)` | `PVR_TXRFMT_BUMP` + `FILTER_NONE` |
 | `fog.ramp z` | Smooth 128-entry curve lookup | `PVR_FOG_TABLE` |

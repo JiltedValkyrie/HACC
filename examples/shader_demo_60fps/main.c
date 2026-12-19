@@ -16,26 +16,29 @@
 #include "sh4der_pvrx.h"
 #include "sh4der_tilecut.h"
 #include "sh4der_sqsend.h"
+#include "sh4der_dense.h"
+#include "sh4der_clampblend.h"
 #ifdef HACC_NETSHOT_PREFIX
 #include "sh4der_netload.h"
 #endif
 #include "hacc/core/sq.h"
 #include "hacc/core/pass.h"
-#include "hacc/effects/neon_edge.h"
-#include "hacc/effects/cel_ink.h"
-#include "hacc/effects/thermal.h"
+#include "hacc/effects/post/neon_edge.h"
+#include "hacc/effects/post/cel_ink.h"
+#include "hacc/effects/post/thermal.h"
 #include "hacc/ui/perf_hud.h"
 #include <sh4zam/shz_sh4zam.h>
 #include <arch/timer.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
 #define RTT_TEX_W           256u
 #define RTT_TEX_H           256u
-#define RTT_BYTES           (RTT_TEX_W * 260u * 2u)
+#define RTT_ALLOC_ROWS      260u
+#define RTT_BYTES           (RTT_TEX_W * RTT_ALLOC_ROWS * 2u)
 #define RTT_W               224u
 #define RTT_H               168u
-#define RTT_PAD_H           170u
 #define RTT_TW              7u
 #define RTT_TH              6u
 #define SCR_W               640.0f
@@ -64,11 +67,46 @@
 #define TILECUT_TRIES       6u
 #define VBUF_BYTES          (1024u * 1024u)
 #define OPB_OVERFLOW        3
+#define ANGLE_STEP          0.032f
+#define POST_TAP_TEXELS     1.5f
+
+/* Frame rate is carried in tenths of a frame per second. */
+#define FPS_X10_LOCKED      600u
+#define US_PER_SEC_X10      10000000u
+#define FPS_REFRESH_MASK    15u
+
+/* Bits returned by read_ctrl_mask. */
+#define CTRL_QUIT           1u
+#define CTRL_NEXT           2u
+#define TRIGGER_PRESSED     128
 
 #define SPHERE_SLICES       16u
 #define SPHERE_STACKS       12u
 #define SPHERE_RAD          1.00f
+#define SPHERE_Y            0.15f
+#define SPHERE_Z            3.95f
+#define SPHERE_SLICE_STEP   (DEMO_TAU / (float)SPHERE_SLICES)
+#define SPHERE_BAND_DIM     0.72f
+#define SPHERE_SHINE_POWER  6
+#define SPHERE_RIM_GAIN     0.45f
+
+/* Direction towards the light that shades the sphere. */
+#define LIGHT_X             0.577f
+#define LIGHT_Y             0.577f
+#define LIGHT_Z             (-0.577f)
+
 #define FLOOR_GRID          8u
+#define FLOOR_LINES         (FLOOR_GRID + 1u)
+#define FLOOR_Y             -1.25f
+#define FLOOR_Z_NEAR        2.4f
+#define FLOOR_CELL_Z        0.85f
+#define FLOOR_X_LEFT        -3.6f
+#define FLOOR_CELL_X        0.9f
+#define FLOOR_SWAY          0.6f
+#define FLOOR_SWAY_RATE     0.5f
+#define FLOOR_FADE_STEP     0.08f
+#define CUBE_VERTS          8u
+#define CUBE_FACES          6u
 #define DEMO_PI             3.14159265f
 #define DEMO_TAU            6.28318530f
 #define FOCAL_X             160.0f
@@ -96,6 +134,7 @@ enum demo_mode {
     MODE_COUNT
 };
 
+/* A vertex after projection: screen position, 1/w for depth, and colour. */
 typedef struct {
     float    sx;
     float    sy;
@@ -103,6 +142,7 @@ typedef struct {
     uint32_t argb;
 } proj_vtx_t;
 
+/* Average CPU and GPU time of one mode, in total and for each of its three passes. */
 typedef struct {
     uint32_t cpu_us;
     uint32_t gpu_us;
@@ -130,8 +170,21 @@ static hacc_fx_neon_edge_t shdr_neon;
 static hacc_fx_cel_ink_t   shdr_comic;
 static hacc_fx_thermal_t   shdr_therm;
 
-#define send_rect hacc_sq_rect
+/* Tables that never change, filled once by build_scene_tables. */
+static shz_sincos_t sphere_stack_sc[SPHERE_STACKS + 1u];
+static float        floor_line_x[FLOOR_LINES];
+static float        floor_line_iw[FLOOR_LINES];
+static float        floor_line_sy[FLOOR_LINES];
+static uint32_t     floor_cell_col[FLOOR_GRID][2];
 
+static const char *const mode_names[MODE_COUNT] = {
+    "RAW",
+    "NEON",
+    "COMIC",
+    "THERMAL"
+};
+
+/* Build the polygon headers and the three post effects. Needs both RTT textures. */
 static void compile_shaders(void) {
     pvr_poly_cxt_t cxt;
     const int fmt = PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED;
@@ -152,6 +205,7 @@ static void compile_shaders(void) {
     cxt.depth.comparison = PVR_DEPTHCMP_GREATER;
     cxt.depth.write = PVR_DEPTHWRITE_ENABLE;
     pvr_poly_compile(&hdr_world, &cxt);
+    sh4der_dense_strip6(&hdr_world);
 
     pvr_poly_cxt_txr(&cxt, PVR_LIST_OP_POLY, fmt, (int)RTT_TEX_W, (int)RTT_TEX_H,
                      rtt_scene, PVR_FILTER_BILINEAR);
@@ -172,158 +226,168 @@ static void compile_shaders(void) {
     hacc_fx_thermal_init(&shdr_therm, rtt_scene, (int)RTT_TEX_W, (int)RTT_TEX_H);
 }
 
-static uint32_t clamp_u8(float v) {
-    if (v <= 0.0f) {
-        return 0u;
-    }
-    if (v >= 1.0f) {
-        return 255u;
-    }
-    return (uint32_t)(v * 255.0f);
-}
-
+/* Pack an opaque colour from red, green and blue levels, each clamped to 0.0..1.0. */
 static uint32_t pack_argb(float r, float g, float b) {
-    const uint32_t ri = clamp_u8(r);
-    const uint32_t gi = clamp_u8(g);
-    const uint32_t bi = clamp_u8(b);
-
-    return 0xff000000u | (ri << 16) | (gi << 8) | bi;
+    return sh4der_clampblend_argb(1.0f, r, g, b);
 }
 
+/* Project a view-space point onto the scene render target. wz must not be zero. */
 static void project_pt(float wx, float wy, float wz, proj_vtx_t *out, uint32_t argb) {
     const float iw = shz_invf(wz);
 
-    out->sx = RTT_CX + wx * FOCAL_X * iw;
-    out->sy = RTT_CY - wy * FOCAL_Y * iw;
+    out->sx = shz_fmaf(wx * FOCAL_X, iw, RTT_CX);
+    out->sy = shz_fmaf(wy * -FOCAL_Y, iw, RTT_CY);
     out->iw = iw;
     out->argb = argb;
 }
 
+/* Send one flat-coloured quad as a four-vertex strip through the store queues. */
+static void send_world_quad(const proj_vtx_t *a,
+                            const proj_vtx_t *b,
+                            const proj_vtx_t *c,
+                            const proj_vtx_t *d,
+                            uint32_t col) {
+    uint32_t sq = sh4der_sqsend_begin();
+
+    sq = sh4der_sqsend_hdr(sq, &hdr_world);
+    sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX, a->sx, a->sy, a->iw, 0.0f, 0.0f, col);
+    sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX, b->sx, b->sy, b->iw, 0.0f, 0.0f, col);
+    sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX, c->sx, c->sy, c->iw, 0.0f, 0.0f, col);
+    sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL, d->sx, d->sy, d->iw, 0.0f, 0.0f, col);
+    sh4der_sqsend_end(sq);
+}
+
+/*
+ * Fill the tables that stay the same every frame: the sphere's stack angles, the floor's
+ * grid lines with their depth and screen row, and the floor's two colours for each row of
+ * cells. Call once at load time.
+ */
+static void build_scene_tables(void) {
+    uint32_t k;
+
+    for (k = 0u; k <= SPHERE_STACKS; k++) {
+        sphere_stack_sc[k] = shz_sincosf(DEMO_PI * (float)k / (float)SPHERE_STACKS);
+    }
+    for (k = 0u; k < FLOOR_LINES; k++) {
+        const float iw = shz_invf(FLOOR_Z_NEAR + (float)k * FLOOR_CELL_Z);
+
+        floor_line_x[k] = FLOOR_X_LEFT + (float)k * FLOOR_CELL_X;
+        floor_line_iw[k] = iw;
+        floor_line_sy[k] = shz_fmaf(FLOOR_Y * -FOCAL_Y, iw, RTT_CY);
+    }
+    for (k = 0u; k < FLOOR_GRID; k++) {
+        const float fade = 1.0f - (float)k * FLOOR_FADE_STEP;
+
+        floor_cell_col[k][0] = pack_argb(0.10f * fade, 0.34f * fade, 0.52f * fade);
+        floor_cell_col[k][1] = pack_argb(0.95f * fade, 0.88f * fade, 0.68f * fade);
+    }
+}
+
+/* Place the floor point at sideways position x on grid line `line` (0 is nearest). */
+static void floor_point(float x, uint32_t line, proj_vtx_t *out) {
+    out->sx = shz_fmaf(x * FOCAL_X, floor_line_iw[line], RTT_CX);
+    out->sy = floor_line_sy[line];
+    out->iw = floor_line_iw[line];
+    out->argb = COL_WHITE;
+}
+
+/* Draw the checkered floor. It slides sideways with phase and darkens with distance. */
 static void draw_checker_floor(float phase) {
     uint32_t ix;
     uint32_t iz;
-    const float x_off = shz_sincosf(phase * 0.5f).sin * 0.6f;
+    const float x_off = shz_sincosf(phase * FLOOR_SWAY_RATE).sin * FLOOR_SWAY;
 
     for (iz = 0u; iz < FLOOR_GRID; iz++) {
-        const float z0 = 2.4f + (float)iz * 0.85f;
-        const float z1 = z0 + 0.85f;
-
         for (ix = 0u; ix < FLOOR_GRID; ix++) {
-            const float x0 = -3.6f + (float)ix * 0.9f + x_off;
-            const float x1 = x0 + 0.9f;
-            const uint32_t even = (ix + iz) & 1u;
-            const float fade = 1.0f - (float)iz * 0.08f;
-            uint32_t col;
+            const float x0 = floor_line_x[ix] + x_off;
+            const float x1 = floor_line_x[ix + 1u] + x_off;
+            const uint32_t col = floor_cell_col[iz][(ix + iz) & 1u];
             proj_vtx_t v[4];
-            uint32_t sq;
 
-            if (even) {
-                col = pack_argb(0.95f * fade, 0.88f * fade, 0.68f * fade);
-            } else {
-                col = pack_argb(0.10f * fade, 0.34f * fade, 0.52f * fade);
-            }
-            project_pt(x0, -1.25f, z0, &v[0], col);
-            project_pt(x1, -1.25f, z0, &v[1], col);
-            project_pt(x0, -1.25f, z1, &v[2], col);
-            project_pt(x1, -1.25f, z1, &v[3], col);
-
-            sq = sh4der_sqsend_begin();
-            sq = sh4der_sqsend_hdr(sq, &hdr_world);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     v[0].sx, v[0].sy, v[0].iw, 0.0f, 0.0f, col);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     v[1].sx, v[1].sy, v[1].iw, 0.0f, 0.0f, col);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     v[2].sx, v[2].sy, v[2].iw, 0.0f, 0.0f, col);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL, v[3].sx, v[3].sy, v[3].iw, 0.0f, 0.0f, col);
-            sh4der_sqsend_end(sq);
+            floor_point(x0, iz, &v[0]);
+            floor_point(x1, iz, &v[1]);
+            floor_point(x0, iz + 1u, &v[2]);
+            floor_point(x1, iz + 1u, &v[3]);
+            send_world_quad(&v[0], &v[1], &v[2], &v[3], col);
         }
     }
 }
 
+/*
+ * Colour of a sphere point with unit normal (nx, ny, nz): a diffuse term scaled by band, a
+ * sixth-power highlight and a blue rim on the side facing the camera.
+ */
+static uint32_t sphere_colour(float nx, float ny, float nz, float band) {
+    const float d = shz_fmaxf(shz_dot6f(nx, ny, nz, LIGHT_X, LIGHT_Y, LIGHT_Z), 0.0f);
+    const float shine = shz_powif(d, SPHERE_SHINE_POWER);
+    const float facing = shz_fmaxf(1.0f + nz, 0.0f);
+    const float rim = facing * facing * SPHERE_RIM_GAIN;
+
+    return pack_argb((0.15f + 0.90f * d) * band + shine + 0.1f * rim,
+                     (0.10f + 0.62f * d) * band + shine + 0.45f * rim,
+                     (0.18f + 0.20f * d) * band + shine + 0.95f * rim);
+}
+
+/* Light, project and send the sphere vertex at stack angle sp and slice angle sth. */
+static uint32_t send_sphere_vtx(uint32_t sq,
+                                uint32_t flags,
+                                shz_sincos_t sp,
+                                shz_sincos_t sth,
+                                float band) {
+    const float nx = sp.sin * sth.cos;
+    const float ny = sp.cos;
+    const float nz = sp.sin * sth.sin;
+    proj_vtx_t v;
+
+    project_pt(SPHERE_RAD * nx, SPHERE_Y + SPHERE_RAD * ny, SPHERE_Z + SPHERE_RAD * nz,
+               &v, sphere_colour(nx, ny, nz, band));
+    return sh4der_sqsend_vtx(sq, flags, v.sx, v.sy, v.iw, 0.0f, 0.0f, v.argb);
+}
+
+/*
+ * Draw the spinning sphere, one triangle strip for each stack. Each vertex is lit on the
+ * CPU, with alternate stacks dimmed. The slice angles turn with angle, so their sines and
+ * cosines are worked out once a frame and shared by every stack.
+ */
 static void draw_lit_sphere(float angle) {
+    static const float stack_band[2] = { SPHERE_BAND_DIM, 1.0f };
+    shz_sincos_t slice_sc[SPHERE_SLICES + 1u];
     uint32_t st;
     uint32_t sl;
-    const float lx = 0.577f;
-    const float ly = 0.577f;
-    const float lz = -0.577f;
-    const float cz = 3.95f;
-    const float cy = 0.15f;
 
+    for (sl = 0u; sl <= SPHERE_SLICES; sl++) {
+        slice_sc[sl] = shz_sincosf(angle + (float)sl * SPHERE_SLICE_STEP);
+    }
     for (st = 0u; st < SPHERE_STACKS; st++) {
-        const float p0 = DEMO_PI * (float)st / (float)SPHERE_STACKS;
-        const float p1 = DEMO_PI * (float)(st + 1u) / (float)SPHERE_STACKS;
-        const shz_sincos_t sp0 = shz_sincosf(p0);
-        const shz_sincos_t sp1 = shz_sincosf(p1);
-        const float band = (st & 1u) ? 1.0f : 0.72f;
+        const shz_sincos_t sp0 = sphere_stack_sc[st];
+        const shz_sincos_t sp1 = sphere_stack_sc[st + 1u];
+        const float band = stack_band[st & 1u];
         uint32_t sq = sh4der_sqsend_begin();
 
         sq = sh4der_sqsend_hdr(sq, &hdr_world);
-        for (sl = 0u; sl <= SPHERE_SLICES; sl++) {
-            const float th = angle + DEMO_TAU * (float)sl / (float)SPHERE_SLICES;
-            const shz_sincos_t sth = shz_sincosf(th);
-            const float nx0 = sp0.sin * sth.cos;
-            const float ny0 = sp0.cos;
-            const float nz0 = sp0.sin * sth.sin;
-            const float nx1 = sp1.sin * sth.cos;
-            const float ny1 = sp1.cos;
-            const float nz1 = sp1.sin * sth.sin;
-            float d0 = nx0 * lx + ny0 * ly + nz0 * lz;
-            float d1 = nx1 * lx + ny1 * ly + nz1 * lz;
-            float spc0;
-            float spc1;
-            float rim0;
-            float rim1;
-            uint32_t c0;
-            uint32_t c1;
-            proj_vtx_t v0;
-            proj_vtx_t v1;
-            const uint32_t flags = (sl == SPHERE_SLICES) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-
-            if (d0 < 0.0f) {
-                d0 = 0.0f;
-            }
-            if (d1 < 0.0f) {
-                d1 = 0.0f;
-            }
-            spc0 = d0 * d0 * d0 * d0 * d0 * d0;
-            spc1 = d1 * d1 * d1 * d1 * d1 * d1;
-            rim0 = 1.0f + nz0;
-            rim1 = 1.0f + nz1;
-            if (rim0 < 0.0f) {
-                rim0 = 0.0f;
-            }
-            if (rim1 < 0.0f) {
-                rim1 = 0.0f;
-            }
-            rim0 = rim0 * rim0 * 0.45f;
-            rim1 = rim1 * rim1 * 0.45f;
-
-            c0 = pack_argb((0.15f + 0.90f * d0) * band + spc0 + 0.1f * rim0,
-                           (0.10f + 0.62f * d0) * band + spc0 + 0.45f * rim0,
-                           (0.18f + 0.20f * d0) * band + spc0 + 0.95f * rim0);
-            c1 = pack_argb((0.15f + 0.90f * d1) * band + spc1 + 0.1f * rim1,
-                           (0.10f + 0.62f * d1) * band + spc1 + 0.45f * rim1,
-                           (0.18f + 0.20f * d1) * band + spc1 + 0.95f * rim1);
-
-            project_pt(SPHERE_RAD * nx0, cy + SPHERE_RAD * ny0, cz + SPHERE_RAD * nz0, &v0, c0);
-            project_pt(SPHERE_RAD * nx1, cy + SPHERE_RAD * ny1, cz + SPHERE_RAD * nz1, &v1, c1);
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX, v0.sx, v0.sy, v0.iw, 0.0f, 0.0f, v0.argb);
-            sq = sh4der_sqsend_vtx(sq, flags,          v1.sx, v1.sy, v1.iw, 0.0f, 0.0f, v1.argb);
+        for (sl = 0u; sl < SPHERE_SLICES; sl++) {
+            sq = send_sphere_vtx(sq, PVR_CMD_VERTEX, sp0, slice_sc[sl], band);
+            sq = send_sphere_vtx(sq, PVR_CMD_VERTEX, sp1, slice_sc[sl], band);
         }
+        sq = send_sphere_vtx(sq, PVR_CMD_VERTEX, sp0, slice_sc[SPHERE_SLICES], band);
+        sq = send_sphere_vtx(sq, PVR_CMD_VERTEX_EOL, sp1, slice_sc[SPHERE_SLICES], band);
         sh4der_sqsend_end(sq);
     }
 }
 
+/* Draw the small cube that orbits the sphere, one flat colour for each face. */
 static void draw_orbit_cube(float angle) {
-    static const float cv[8][3] = {
+    static const float cv[CUBE_VERTS][3] = {
         { -0.34f, -0.34f, -0.34f }, {  0.34f, -0.34f, -0.34f },
         {  0.34f,  0.34f, -0.34f }, { -0.34f,  0.34f, -0.34f },
         { -0.34f, -0.34f,  0.34f }, {  0.34f, -0.34f,  0.34f },
         {  0.34f,  0.34f,  0.34f }, { -0.34f,  0.34f,  0.34f }
     };
-    static const uint8_t cf[6][4] = {
+    static const uint8_t cf[CUBE_FACES][4] = {
         { 0, 1, 3, 2 }, { 5, 4, 6, 7 }, { 4, 0, 7, 3 },
         { 1, 5, 2, 6 }, { 3, 2, 7, 6 }, { 4, 5, 0, 1 }
     };
-    static const uint32_t cc[6] = {
+    static const uint32_t cc[CUBE_FACES] = {
         0xffff4848u, 0xff48ff78u, 0xffffd840u,
         0xff48b8ffu, 0xffffffffu, 0xffff60e0u
     };
@@ -332,10 +396,10 @@ static void draw_orbit_cube(float angle) {
     const float cx = orb.cos * 1.55f;
     const float cy = 0.25f + orb.sin * 0.35f;
     const float cz = 3.55f - orb.sin * 0.90f;
-    proj_vtx_t pv[8];
+    proj_vtx_t pv[CUBE_VERTS];
     uint32_t i;
 
-    for (i = 0u; i < 8u; i++) {
+    for (i = 0u; i < CUBE_VERTS; i++) {
         const float rx = cv[i][0] * rot.cos - cv[i][2] * rot.sin;
         const float rz = cv[i][0] * rot.sin + cv[i][2] * rot.cos;
         const float ry = cv[i][1] * rot.cos - rz * rot.sin;
@@ -343,25 +407,19 @@ static void draw_orbit_cube(float angle) {
 
         project_pt(cx + rx, cy + ry, cz + zz, &pv[i], COL_WHITE);
     }
-    for (i = 0u; i < 6u; i++) {
-        const proj_vtx_t *a = &pv[cf[i][0]];
-        const proj_vtx_t *b = &pv[cf[i][1]];
-        const proj_vtx_t *c = &pv[cf[i][2]];
-        const proj_vtx_t *d = &pv[cf[i][3]];
-        const uint32_t col = cc[i];
-        uint32_t sq = sh4der_sqsend_begin();
-
-        sq = sh4der_sqsend_hdr(sq, &hdr_world);
-        sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     a->sx, a->sy, a->iw, 0.0f, 0.0f, col);
-        sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     b->sx, b->sy, b->iw, 0.0f, 0.0f, col);
-        sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,     c->sx, c->sy, c->iw, 0.0f, 0.0f, col);
-        sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL, d->sx, d->sy, d->iw, 0.0f, 0.0f, col);
-        sh4der_sqsend_end(sq);
+    for (i = 0u; i < CUBE_FACES; i++) {
+        send_world_quad(&pv[cf[i][0]], &pv[cf[i][1]], &pv[cf[i][2]], &pv[cf[i][3]], cc[i]);
     }
 }
 
-static void record_pass_stats(uint64_t t0, uint64_t t1,
-                              uint32_t *cpu_us_out, uint32_t *gpu_us_out) {
+/*
+ * Store the CPU time between t0 and t1 and the chip's last render time, both in
+ * microseconds. Either output pointer may be null.
+ */
+static void record_pass_stats(uint64_t t0,
+                              uint64_t t1,
+                              uint32_t *cpu_us_out,
+                              uint32_t *gpu_us_out) {
     pvr_stats_t st;
 
     if (cpu_us_out) {
@@ -372,13 +430,14 @@ static void record_pass_stats(uint64_t t0, uint64_t t1,
     }
 }
 
+/* Pass 1: draw the sky, floor, sphere and cube into the scene texture. */
 static void render_scene_rtt(float angle, uint32_t *cpu_us_out, uint32_t *gpu_us_out) {
     hacc_rtt_pass_t pass;
 
     hacc_rtt_begin(&cut, &pass, rtt_scene, RTT_W, RTT_H, RTT_TEX_W, RTT_TW, RTT_TH);
     pvr_list_begin(PVR_LIST_OP_POLY);
-    send_rect(&hdr_sky, 0.0f, 0.0f, (float)RTT_W, (float)RTT_H, 0.01f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_SKY_TOP, COL_SKY_BOT);
+    hacc_sq_rect(&hdr_sky, 0.0f, 0.0f, (float)RTT_W, (float)RTT_H, 0.01f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_SKY_TOP, COL_SKY_BOT);
     draw_checker_floor(angle);
     draw_lit_sphere(angle);
     draw_orbit_cube(angle);
@@ -386,11 +445,12 @@ static void render_scene_rtt(float angle, uint32_t *cpu_us_out, uint32_t *gpu_us
     hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
 }
 
+/* Pass 2: run the post effect of mode over the scene texture into the post texture. */
 static void render_post_rtt(enum demo_mode mode, uint32_t *cpu_us_out, uint32_t *gpu_us_out) {
     hacc_rtt_pass_t pass;
     const float w = (float)RTT_W;
     const float h = (float)RTT_H;
-    const float d = 1.5f / (float)RTT_TEX_W;
+    const float d = POST_TAP_TEXELS / (float)RTT_TEX_W;
 
     hacc_rtt_begin(&cut, &pass, rtt_post, RTT_W, RTT_H, RTT_TEX_W, RTT_TW, RTT_TH);
     if (mode == MODE_NEON) {
@@ -404,8 +464,13 @@ static void render_post_rtt(enum demo_mode mode, uint32_t *cpu_us_out, uint32_t 
     hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
 }
 
+/*
+ * Pass 3: stretch the finished texture over the screen and draw the title bar, the button
+ * hints and, when show_hud is set, the performance HUD. The CPU time reported stops before
+ * the HUD and text are drawn, so it counts the scene only.
+ */
 static void render_screen_present(enum demo_mode mode,
-                                  int show_hud,
+                                  bool show_hud,
                                   uint32_t *cpu_us_out,
                                   uint32_t *gpu_us_out) {
     static const char *const titles[MODE_COUNT] = {
@@ -422,16 +487,18 @@ static void render_screen_present(enum demo_mode mode,
     sh4der_pvrx_scene_begin();
 
     pvr_list_begin(PVR_LIST_OP_POLY);
-    send_rect(src_hdr, 0.0f, 0.0f, SCR_W, SCR_H, 1.0f,
-              U_DISP_0, V_DISP_0, U_DISP_1, V_DISP_1, COL_WHITE, COL_WHITE);
-    send_rect(&hdr_hud_op, 10.0f, 444.0f, 340.0f, 446.0f, 11.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
-    send_rect(&hdr_hud_op, 10.0f, 446.0f, 340.0f, 472.0f, 10.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
-    send_rect(&hdr_hud_op, 404.0f, 444.0f, 630.0f, 446.0f, 11.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
-    send_rect(&hdr_hud_op, 404.0f, 446.0f, 630.0f, 472.0f, 10.0f,
-              0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
+    hacc_sq_rect(src_hdr, 0.0f, 0.0f, SCR_W, SCR_H, 1.0f,
+                 U_DISP_0, V_DISP_0, U_DISP_1, V_DISP_1, COL_WHITE, COL_WHITE);
+    /* Title bar, bottom left: a border line above a black panel. */
+    hacc_sq_rect(&hdr_hud_op, 10.0f, 444.0f, 340.0f, 446.0f, 11.0f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
+    hacc_sq_rect(&hdr_hud_op, 10.0f, 446.0f, 340.0f, 472.0f, 10.0f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
+    /* Button hints, bottom right: the same border and panel. */
+    hacc_sq_rect(&hdr_hud_op, 404.0f, 444.0f, 630.0f, 446.0f, 11.0f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_HUD_BORDER, COL_HUD_BORDER);
+    hacc_sq_rect(&hdr_hud_op, 404.0f, 446.0f, 630.0f, 472.0f, 10.0f,
+                 0.0f, 0.0f, 1.0f, 1.0f, COL_BLACK, COL_BLACK);
     pvr_list_finish();
 
     t1 = timer_us_gettime64();
@@ -448,10 +515,19 @@ static void render_screen_present(enum demo_mode mode,
     record_pass_stats(t0, t1, cpu_us_out, gpu_us_out);
 }
 
+/* Frame rate, in tenths, that a GPU time of gpu_us a frame allows. Capped at 60.0. */
+static uint32_t estimate_fps_x10(uint32_t gpu_us) {
+    if (gpu_us <= FRAME_BUDGET_US) {
+        return FPS_X10_LOCKED;
+    }
+    return US_PER_SEC_X10 / gpu_us;
+}
+
+/*
+ * Time every mode over CAL_FRAMES frames, print the averages, then measure how much GPU
+ * time the HUD itself adds so that later HUD samples can leave it out.
+ */
 static void calibrate_modes(void) {
-    static const char *const mode_names[MODE_COUNT] = {
-        "RAW", "NEON", "COMIC", "THERMAL"
-    };
     uint32_t m;
     uint32_t k;
     uint32_t g_nohud = 0u;
@@ -479,7 +555,7 @@ static void calibrate_modes(void) {
                 render_post_rtt((enum demo_mode)m, &c2, &g2);
             }
             vid_waitvbl();
-            render_screen_present((enum demo_mode)m, 0, &c3, &g3);
+            render_screen_present((enum demo_mode)m, false, &c3, &g3);
             sum_c1 += c1;
             sum_g1 += g1;
             sum_c2 += c2;
@@ -509,11 +585,12 @@ static void calibrate_modes(void) {
     }
 
     render_scene_rtt(SHOT_ANGLE, NULL, NULL);
-    render_screen_present(MODE_RAW, 0, NULL, &g_nohud);
-    render_screen_present(MODE_RAW, 1, NULL, &g_hud);
+    render_screen_present(MODE_RAW, false, NULL, &g_nohud);
+    render_screen_present(MODE_RAW, true, NULL, &g_hud);
     hacc_hud_set_gpu_discount(&perf_hud, (g_hud > g_nohud) ? (g_hud - g_nohud) : 0u);
 }
 
+/* Read the first controller: CTRL_QUIT for START, CTRL_NEXT for A or the right trigger. */
 static uint32_t read_ctrl_mask(void) {
     maple_device_t *dev = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
     cont_state_t *st;
@@ -527,15 +604,16 @@ static uint32_t read_ctrl_mask(void) {
         return 0u;
     }
     if ((st->buttons & CONT_START) != 0u) {
-        mask |= 1u;
+        mask |= CTRL_QUIT;
     }
-    if ((st->buttons & CONT_A) != 0u || st->rtrig > 128) {
-        mask |= 2u;
+    if ((st->buttons & CONT_A) != 0u || st->rtrig > TRIGGER_PRESSED) {
+        mask |= CTRL_NEXT;
     }
     return mask;
 }
 
 #ifdef HACC_NETSHOT_PREFIX
+/* Render mode for a few frames at the fixed shot angle, then save a screenshot as name. */
 static void snap_full_mode(enum demo_mode mode, const char *name) {
     uint32_t i;
     uint32_t c1 = 0u;
@@ -544,15 +622,14 @@ static void snap_full_mode(enum demo_mode mode, const char *name) {
     uint32_t g2 = 0u;
     uint32_t c3 = 0u;
     uint32_t g3 = 0u;
-    const uint32_t fps10 = (timings[mode].gpu_us <= FRAME_BUDGET_US)
-                         ? 600u : (10000000u / timings[mode].gpu_us);
+    const uint32_t fps10 = estimate_fps_x10(timings[mode].gpu_us);
 
     for (i = 0u; i < FULL_WAIT_FRAMES; i++) {
         render_scene_rtt(SHOT_ANGLE, &c1, &g1);
         if (mode != MODE_RAW) {
             render_post_rtt(mode, &c2, &g2);
         }
-        render_screen_present(mode, 1, &c3, &g3);
+        render_screen_present(mode, true, &c3, &g3);
         hacc_hud_sample(&perf_hud, timer_us_gettime64(), c1 + c2 + c3, g1 + g2 + g3, fps10);
         vid_waitvbl();
     }
@@ -561,10 +638,11 @@ static void snap_full_mode(enum demo_mode mode, const char *name) {
 }
 #endif
 
+/*
+ * Show each mode for FRAMES_PER_MODE frames and print its measured frame rate. A or the
+ * right trigger skips to the next mode; START ends the showcase.
+ */
 static void run_live_showcase(void) {
-    static const char *const mode_names[MODE_COUNT] = {
-        "RAW", "NEON", "COMIC", "THERMAL"
-    };
     float angle = 0.0f;
     uint32_t prev_next = 0u;
     uint32_t m;
@@ -573,14 +651,13 @@ static void run_live_showcase(void) {
         const uint64_t t_start = timer_us_gettime64();
         uint64_t t_end;
         uint32_t wall_us;
-        uint32_t fps_x10 = (timings[m].gpu_us <= FRAME_BUDGET_US)
-                         ? 600u : (10000000u / timings[m].gpu_us);
+        uint32_t fps_x10 = estimate_fps_x10(timings[m].gpu_us);
         uint32_t frames = 0u;
-        int quit_all = 0;
+        bool quit_all = false;
 
         while (frames < FRAMES_PER_MODE) {
             const uint32_t ctrl = read_ctrl_mask();
-            const uint32_t next_now = (ctrl >> 1) & 1u;
+            const uint32_t next_now = (ctrl & CTRL_NEXT) != 0u;
             uint32_t c1 = 0u;
             uint32_t g1 = 0u;
             uint32_t c2 = 0u;
@@ -588,8 +665,8 @@ static void run_live_showcase(void) {
             uint32_t c3 = 0u;
             uint32_t g3 = 0u;
 
-            if ((ctrl & 1u) != 0u) {
-                quit_all = 1;
+            if ((ctrl & CTRL_QUIT) != 0u) {
+                quit_all = true;
                 break;
             }
             if (next_now && !prev_next) {
@@ -602,22 +679,25 @@ static void run_live_showcase(void) {
             if (m != MODE_RAW) {
                 render_post_rtt((enum demo_mode)m, &c2, &g2);
             }
-            render_screen_present((enum demo_mode)m, 1, &c3, &g3);
-            if ((frames & 15u) == 15u) {
+            render_screen_present((enum demo_mode)m, true, &c3, &g3);
+            if ((frames & FPS_REFRESH_MASK) == FPS_REFRESH_MASK) {
                 const uint64_t dt = timer_us_gettime64() - t_start;
 
                 if (dt > 0u) {
-                    fps_x10 = (uint32_t)(((uint64_t)(frames + 1u) * 10000000ULL) / dt);
+                    fps_x10 = (uint32_t)(((uint64_t)(frames + 1u) * US_PER_SEC_X10) / dt);
                 }
             }
             hacc_hud_sample(&perf_hud, timer_us_gettime64(),
                             c1 + c2 + c3, g1 + g2 + g3, fps_x10);
-            angle += 0.032f;
+            angle += ANGLE_STEP;
             frames++;
         }
         t_end = timer_us_gettime64();
         wall_us = (uint32_t)(t_end - t_start);
-        fps_x10 = (wall_us > 0u) ? (uint32_t)(((uint64_t)frames * 10000000ull) / wall_us) : 0u;
+        fps_x10 = 0u;
+        if (wall_us > 0u) {
+            fps_x10 = (uint32_t)(((uint64_t)frames * US_PER_SEC_X10) / wall_us);
+        }
         printf("LIVE %s: frames=%lu wall_ms=%lu fps=%lu.%lu\n",
                mode_names[m],
                (unsigned long)frames,
@@ -666,6 +746,7 @@ int main(void) {
     }
 
     compile_shaders();
+    build_scene_tables();
 
     calibrate_modes();
 

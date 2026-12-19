@@ -1,7 +1,7 @@
 /*
  * HACC Material Function: Anime Cel-Ink + Bright-Pass Aura Glow
  *
- * File: shaders/cel_ink.hacc
+ * File: docs/language/examples/post/cel_ink.hacc
  * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
  * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
  *

@@ -9,11 +9,20 @@
  * routine, shader, or snippet from HACC on its own. Projects MUST use the whole repository
  * intact (redistributed with the project or fetched as a pinned dependency) with LICENSE and
  * attribution preserved. See LICENSE, AGENTS.md, and wiki/license-and-credit.md.
+ *
+ * Usage on Dreamcast:
+ *   1. hacc_hud_init(&hud) once after pvr_init.
+ *   2. hacc_hud_sample(&hud, now_us, scene_cpu_us, raw_gpu_us, fps_tenths) every frame.
+ *   3. hacc_hud_draw(&hud, z) inside the translucent list of an open scene.
+ *   4. hacc_hud_shutdown(&hud) before pvr_shutdown.
+ * The numbers and graphs change once every HACC_HUD_UPDATE_US, showing the average of the
+ * frames in between. The text is formatted only then, never every frame.
  */
 
 #ifndef HACC_UI_PERF_HUD_H
 #define HACC_UI_PERF_HUD_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "saira_bold_20.h"
 
@@ -24,10 +33,27 @@
 #include "sh4der_sqsend.h"
 #endif
 
+/* Number of averaged samples each graph keeps. */
 #define HACC_HUD_HIST            32u
+
+/* Time between two updates of the text and graphs, in microseconds. */
 #define HACC_HUD_UPDATE_US       100000ULL
+
 #define HACC_HUD_ATLAS_BYTES     (HACC_SAIRA20_ATLAS_W * HACC_SAIRA20_ATLAS_H * 2u)
+
+/* Frame time that reaches the top of a graph, in microseconds (two 60 Hz frames). */
 #define HACC_HUD_RANGE_US        33333.0f
+
+/* Totals shown before the first sample: 16 MB of RAM and 8 MB of video memory, in KB. */
+#define HACC_HUD_RAM_TOTAL_KB    16384u
+#define HACC_HUD_VRAM_TOTAL_KB   8192u
+
+/* Sizes of the text line buffers, each large enough for its longest line. */
+#define HACC_HUD_LINE_SHORT      24u
+#define HACC_HUD_LINE_LONG       48u
+
+/* Room for the 10 decimal digits of a uint32_t. */
+#define HACC_HUD_UINT_DIGITS     12u
 
 #define HACC_HUD_COL_CARD        0x80141618u
 #define HACC_HUD_COL_CARD_EDGE   0x885c626au
@@ -57,9 +83,9 @@ typedef struct hacc_hud {
     uint32_t vram_used_kb;
     uint32_t vram_total_kb;
     uint32_t fps_tenths;
-    char line_cpu[24];
-    char line_gpu[24];
-    char line_mem[48];
+    char line_cpu[HACC_HUD_LINE_SHORT];
+    char line_gpu[HACC_HUD_LINE_SHORT];
+    char line_mem[HACC_HUD_LINE_LONG];
 #ifdef _arch_dreamcast
     pvr_ptr_t font_vram;
     pvr_poly_hdr_t hdr_panel;
@@ -67,6 +93,7 @@ typedef struct hacc_hud {
 #endif
 } hacc_hud_t;
 
+/* Take the HUD's own GPU cost off a measured GPU time. Never goes below zero. */
 static inline uint32_t hacc_hud_discount_gpu(const hacc_hud_t *hud, uint32_t raw_gpu_us) {
     if (raw_gpu_us <= hud->gpu_discount_us) {
         return 0u;
@@ -74,10 +101,12 @@ static inline uint32_t hacc_hud_discount_gpu(const hacc_hud_t *hud, uint32_t raw
     return raw_gpu_us - hud->gpu_discount_us;
 }
 
+/* Set the GPU time, in microseconds, that drawing the HUD itself costs. */
 static inline void hacc_hud_set_gpu_discount(hacc_hud_t *hud, uint32_t overhead_us) {
     hud->gpu_discount_us = overhead_us;
 }
 
+/* Width of a text line in font pixels at scale 1. Characters outside the font count as 0. */
 static inline uint32_t hacc_saira20_measure(const char *s) {
     uint32_t w = 0u;
 
@@ -91,6 +120,10 @@ static inline uint32_t hacc_saira20_measure(const char *s) {
     return w;
 }
 
+/*
+ * The hacc_hud_put_ helpers append text at p and return the new end. They do not write the
+ * closing zero and do not check the buffer size.
+ */
 static inline char *hacc_hud_put_str(char *p, const char *s) {
     while (*s) {
         *p++ = *s++;
@@ -99,7 +132,7 @@ static inline char *hacc_hud_put_str(char *p, const char *s) {
 }
 
 static inline char *hacc_hud_put_uint(char *p, uint32_t v) {
-    char buf[12];
+    char buf[HACC_HUD_UINT_DIGITS];
     uint32_t n = 0u;
 
     if (v == 0u) {
@@ -116,6 +149,7 @@ static inline char *hacc_hud_put_uint(char *p, uint32_t v) {
     return p;
 }
 
+/* Append a value given in tenths as "12.3". */
 static inline char *hacc_hud_put_tenths(char *p, uint32_t tenths) {
     p = hacc_hud_put_uint(p, tenths / 10u);
     *p++ = '.';
@@ -123,18 +157,21 @@ static inline char *hacc_hud_put_tenths(char *p, uint32_t tenths) {
     return p;
 }
 
+/* Append microseconds as milliseconds with one decimal, rounded. */
 static inline char *hacc_hud_put_ms_1d(char *p, uint32_t us) {
     const uint32_t tenths = (us + 50u) / 100u;
 
     return hacc_hud_put_tenths(p, tenths);
 }
 
+/* Append kilobytes as megabytes with one decimal, rounded. */
 static inline char *hacc_hud_put_mb_1d(char *p, uint32_t kb) {
     const uint32_t tenths = (kb * 10u + 512u) >> 10;
 
     return hacc_hud_put_tenths(p, tenths);
 }
 
+/* Rebuild the three text lines from the given times and the memory figures in hud. */
 static inline void hacc_hud_format_lines(hacc_hud_t *hud, uint32_t cpu_us, uint32_t gpu_us) {
     char *p = hud->line_cpu;
     const uint32_t ram_tot_mb = (hud->ram_total_kb + 512u) >> 10;
@@ -166,6 +203,7 @@ static inline void hacc_hud_format_lines(hacc_hud_t *hud, uint32_t cpu_us, uint3
     *p = '\0';
 }
 
+/* Clear all history and counters. Does not touch the font texture or the polygon headers. */
 static inline void hacc_hud_reset(hacc_hud_t *hud) {
     uint32_t i;
 
@@ -183,9 +221,9 @@ static inline void hacc_hud_reset(hacc_hud_t *hud) {
     hud->last_cpu_us = 0u;
     hud->last_gpu_us = 0u;
     hud->ram_used_kb = 0u;
-    hud->ram_total_kb = 16384u;
+    hud->ram_total_kb = HACC_HUD_RAM_TOTAL_KB;
     hud->vram_used_kb = 0u;
-    hud->vram_total_kb = 8192u;
+    hud->vram_total_kb = HACC_HUD_VRAM_TOTAL_KB;
     hud->fps_tenths = 0u;
 #ifdef _arch_dreamcast
     hud->font_vram = (pvr_ptr_t)0;
@@ -193,25 +231,31 @@ static inline void hacc_hud_reset(hacc_hud_t *hud) {
     hacc_hud_format_lines(hud, 0u, 0u);
 }
 
-static inline int hacc_hud_sample_mem(hacc_hud_t *hud,
-                                      uint64_t now_us,
-                                      uint32_t scene_cpu_us,
-                                      uint32_t raw_gpu_us,
-                                      uint32_t fps_tenths,
-                                      uint32_t ram_used_kb,
-                                      uint32_t ram_total_kb,
-                                      uint32_t vram_used_kb,
-                                      uint32_t vram_total_kb) {
+/*
+ * Add one frame to the running totals. Returns true when it is time to update the display:
+ * on the first frame, and then once every HACC_HUD_UPDATE_US.
+ */
+static inline bool hacc_hud_accumulate_(hacc_hud_t *hud,
+                                        uint64_t now_us,
+                                        uint32_t scene_cpu_us,
+                                        uint32_t raw_gpu_us) {
     const uint32_t gpu_us = hacc_hud_discount_gpu(hud, raw_gpu_us);
 
     hud->acc_cpu_us += scene_cpu_us;
     hud->acc_gpu_us += gpu_us;
     hud->acc_frames++;
 
-    if (hud->hist_count > 0u && (now_us - hud->last_update_us) < HACC_HUD_UPDATE_US) {
-        return 0;
-    }
+    return hud->hist_count == 0u || (now_us - hud->last_update_us) >= HACC_HUD_UPDATE_US;
+}
 
+/* Average the frames added so far, push the result into both graphs and rebuild the text. */
+static inline void hacc_hud_commit_(hacc_hud_t *hud,
+                                    uint64_t now_us,
+                                    uint32_t fps_tenths,
+                                    uint32_t ram_used_kb,
+                                    uint32_t ram_total_kb,
+                                    uint32_t vram_used_kb,
+                                    uint32_t vram_total_kb) {
     hud->last_cpu_us = hud->acc_cpu_us / hud->acc_frames;
     hud->last_gpu_us = hud->acc_gpu_us / hud->acc_frames;
     hud->acc_cpu_us = 0u;
@@ -232,33 +276,94 @@ static inline int hacc_hud_sample_mem(hacc_hud_t *hud,
     hud->vram_total_kb = vram_total_kb;
     hud->fps_tenths = fps_tenths;
     hacc_hud_format_lines(hud, hud->last_cpu_us, hud->last_gpu_us);
-    return 1;
+}
+
+/*
+ * Feed one frame with memory figures supplied by the caller, in KB. This is the portable
+ * form of hacc_hud_sample. scene_cpu_us and raw_gpu_us are microseconds, fps_tenths is the
+ * frame rate times ten. Returns true on the frames where the display was updated.
+ */
+static inline bool hacc_hud_sample_mem(hacc_hud_t *hud,
+                                       uint64_t now_us,
+                                       uint32_t scene_cpu_us,
+                                       uint32_t raw_gpu_us,
+                                       uint32_t fps_tenths,
+                                       uint32_t ram_used_kb,
+                                       uint32_t ram_total_kb,
+                                       uint32_t vram_used_kb,
+                                       uint32_t vram_total_kb) {
+    if (!hacc_hud_accumulate_(hud, now_us, scene_cpu_us, raw_gpu_us)) {
+        return false;
+    }
+    hacc_hud_commit_(hud, now_us, fps_tenths,
+                     ram_used_kb, ram_total_kb, vram_used_kb, vram_total_kb);
+    return true;
 }
 
 #ifdef _arch_dreamcast
-static uint16_t hacc_hud_atlas_tmp[HACC_SAIRA20_ATLAS_W * HACC_SAIRA20_ATLAS_H]
-    __attribute__((aligned(32)));
 
-static inline int hacc_hud_init(hacc_hud_t *hud) {
-    pvr_poly_cxt_t cxt;
-    const uint32_t pairs = HACC_SAIRA20_PACKED_LEN;
+/* Start of main RAM in the cached address area. */
+#define HACC_HUD_RAM_BASE         0x8c000000u
+
+/* Colour bits of an atlas texel: white, with the glyph coverage in the alpha bits. */
+#define HACC_HUD_TEXEL_WHITE      0x0fffu
+#define HACC_HUD_TEXEL_ALPHA_BITS 12u
+
+/* Card position and size on screen, in pixels. */
+#define HACC_HUD_CARD_X           8.0f
+#define HACC_HUD_CARD_Y           8.0f
+#define HACC_HUD_CARD_BOTTOM      60.0f
+#define HACC_HUD_CARD_MIN_W       186.0f
+#define HACC_HUD_CARD_PAD         6.0f
+#define HACC_HUD_CARD_TEXT_PAD    12.0f
+#define HACC_HUD_GRAPH_TOP        16.0f
+#define HACC_HUD_GRAPH_H          22.0f
+#define HACC_HUD_TEXT_DROP        2.5f
+#define HACC_HUD_TEXT_SCALE       0.55f
+#define HACC_HUD_TEXT_SCALE_PLAIN 0.75f
+#define HACC_HUD_LINE_PX          1.0f
+
+/* Parts of one graph: grid lines per axis, and space kept free above the curve. */
+#define HACC_HUD_GRID_DIVS        4u
+#define HACC_HUD_GRID_STEP        0.25f
+#define HACC_HUD_PLOT_HEADROOM    4.0f
+#define HACC_HUD_WAVE_ABOVE       1.2f
+#define HACC_HUD_WAVE_BELOW       0.2f
+
+/* Depth steps that keep each layer in front of the one before it. */
+#define HACC_HUD_Z_CARD_EDGE      0.05f
+#define HACC_HUD_Z_BOX            0.1f
+#define HACC_HUD_Z_GRID           0.2f
+#define HACC_HUD_Z_BORDER         0.3f
+#define HACC_HUD_Z_FILL           0.4f
+#define HACC_HUD_Z_WAVE           0.5f
+#define HACC_HUD_Z_TEXT           1.0f
+
+/* Alignment of the temporary RAM copy of the font atlas. */
+#define HACC_HUD_ATLAS_ALIGN      32u
+
+/*
+ * Expand the packed 4-bit glyph coverage into white ARGB4444 texels. texels holds
+ * HACC_SAIRA20_ATLAS_W * HACC_SAIRA20_ATLAS_H entries.
+ */
+static inline void hacc_hud_unpack_atlas_(uint16_t *texels) {
     uint32_t i;
 
-    hacc_hud_reset(hud);
-    hud->font_vram = pvr_mem_malloc(HACC_HUD_ATLAS_BYTES);
-    if (!hud->font_vram) {
-        return 0;
-    }
-
-    for (i = 0u; i < pairs; i++) {
+    for (i = 0u; i < HACC_SAIRA20_PACKED_LEN; i++) {
         const uint8_t b = hacc_saira20_a4[i];
         const uint16_t a0 = (uint16_t)(b & 0x0fu);
         const uint16_t a1 = (uint16_t)((b >> 4) & 0x0fu);
 
-        hacc_hud_atlas_tmp[i * 2u] = (uint16_t)((a0 << 12) | 0x0fffu);
-        hacc_hud_atlas_tmp[i * 2u + 1u] = (uint16_t)((a1 << 12) | 0x0fffu);
+        texels[i * 2u] =
+            (uint16_t)((a0 << HACC_HUD_TEXEL_ALPHA_BITS) | HACC_HUD_TEXEL_WHITE);
+        texels[i * 2u + 1u] =
+            (uint16_t)((a1 << HACC_HUD_TEXEL_ALPHA_BITS) | HACC_HUD_TEXEL_WHITE);
     }
-    pvr_txr_load(hacc_hud_atlas_tmp, hud->font_vram, HACC_HUD_ATLAS_BYTES);
+}
+
+/* Build the polygon header for the flat-coloured card, boxes and graph strips. */
+static inline void hacc_hud_compile_panel_(hacc_hud_t *hud) {
+    pvr_poly_cxt_t cxt;
 
     pvr_poly_cxt_col(&cxt, PVR_LIST_TR_POLY);
     cxt.gen.culling = PVR_CULLING_NONE;
@@ -268,6 +373,11 @@ static inline int hacc_hud_init(hacc_hud_t *hud) {
     cxt.blend.src = PVR_BLEND_SRCALPHA;
     cxt.blend.dst = PVR_BLEND_INVSRCALPHA;
     pvr_poly_compile(&hud->hdr_panel, &cxt);
+}
+
+/* Build the polygon header for text drawn from the font atlas. */
+static inline void hacc_hud_compile_font_(hacc_hud_t *hud) {
+    pvr_poly_cxt_t cxt;
 
     pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY,
                      PVR_TXRFMT_ARGB4444 | PVR_TXRFMT_NONTWIDDLED,
@@ -283,9 +393,39 @@ static inline int hacc_hud_init(hacc_hud_t *hud) {
     cxt.blend.src = PVR_BLEND_SRCALPHA;
     cxt.blend.dst = PVR_BLEND_INVSRCALPHA;
     pvr_poly_compile(&hud->hdr_font, &cxt);
-    return 1;
 }
 
+/*
+ * Reset the HUD, upload the font atlas (HACC_HUD_ATLAS_BYTES of video memory) and build the
+ * polygon headers. Call once after pvr_init. The atlas is expanded in a temporary
+ * HACC_HUD_ATLAS_BYTES block of RAM that is freed again before this returns. Returns false,
+ * with nothing left allocated, when video memory or RAM is full.
+ */
+static inline bool hacc_hud_init(hacc_hud_t *hud) {
+    uint16_t *texels;
+
+    hacc_hud_reset(hud);
+    hud->font_vram = pvr_mem_malloc(HACC_HUD_ATLAS_BYTES);
+    if (!hud->font_vram) {
+        return false;
+    }
+    texels = (uint16_t *)memalign(HACC_HUD_ATLAS_ALIGN, HACC_HUD_ATLAS_BYTES);
+    if (!texels) {
+        pvr_mem_free(hud->font_vram);
+        hud->font_vram = NULL;
+        return false;
+    }
+
+    hacc_hud_unpack_atlas_(texels);
+    pvr_txr_load(texels, hud->font_vram, HACC_HUD_ATLAS_BYTES);
+    free(texels);
+
+    hacc_hud_compile_panel_(hud);
+    hacc_hud_compile_font_(hud);
+    return true;
+}
+
+/* Free the font atlas. Safe to call twice. */
 static inline void hacc_hud_shutdown(hacc_hud_t *hud) {
     if (hud->font_vram) {
         pvr_mem_free(hud->font_vram);
@@ -293,58 +433,60 @@ static inline void hacc_hud_shutdown(hacc_hud_t *hud) {
     }
 }
 
+/* a - b, or 0 when b is the larger one. */
+static inline uintptr_t hacc_hud_sub_floor0_(uintptr_t a, uintptr_t b) {
+    if (a > b) {
+        return a - b;
+    }
+    return 0u;
+}
+
+/* RAM in use, in bytes: the heap span from the start of RAM, less the free heap blocks. */
+static inline uintptr_t hacc_hud_ram_used_bytes_(void) {
+    const uintptr_t brk = (uintptr_t)mm_sbrk(0);
+    const struct mallinfo mi = mallinfo();
+    const uintptr_t span = hacc_hud_sub_floor0_(brk, HACC_HUD_RAM_BASE);
+
+    return hacc_hud_sub_floor0_(span, (uintptr_t)mi.fordblks);
+}
+
+/* Video memory in use, in bytes, not counting the HUD's own font atlas. */
+static inline uint32_t hacc_hud_vram_used_bytes_(void) {
+    const uint32_t total = (uint32_t)PVR_RAM_SIZE;
+    const uint32_t avail = (uint32_t)pvr_mem_available();
+    uint32_t used = (uint32_t)hacc_hud_sub_floor0_(total, avail);
+
+    if (used > HACC_HUD_ATLAS_BYTES) {
+        used -= HACC_HUD_ATLAS_BYTES;
+    }
+    return used;
+}
+
+/*
+ * Feed one frame and read RAM and video memory use from the system. Call every frame.
+ * scene_cpu_us must leave out the time spent drawing the HUD. raw_gpu_us is the measured
+ * GPU time; the discount set by hacc_hud_set_gpu_discount is taken off it. fps_tenths is
+ * the frame rate times ten. Memory is read only when the display updates.
+ */
 static inline void hacc_hud_sample(hacc_hud_t *hud,
                                    uint64_t now_us,
                                    uint32_t scene_cpu_us,
                                    uint32_t raw_gpu_us,
                                    uint32_t fps_tenths) {
-    const uint32_t gpu_us = hacc_hud_discount_gpu(hud, raw_gpu_us);
+    uint32_t ram_total_b;
 
-    hud->acc_cpu_us += scene_cpu_us;
-    hud->acc_gpu_us += gpu_us;
-    hud->acc_frames++;
-
-    if (hud->hist_count > 0u && (now_us - hud->last_update_us) < HACC_HUD_UPDATE_US) {
+    if (!hacc_hud_accumulate_(hud, now_us, scene_cpu_us, raw_gpu_us)) {
         return;
     }
-
-    {
-        const uintptr_t brk = (uintptr_t)mm_sbrk(0);
-        const struct mallinfo mi = mallinfo();
-        const uintptr_t base = 0x8c000000u;
-        const uintptr_t span = (brk > base) ? (brk - base) : 0u;
-        const uintptr_t used_b = (span > (uintptr_t)mi.fordblks) ? (span - (uintptr_t)mi.fordblks) : 0u;
-        const uint32_t ram_tot_b = (uint32_t)(_arch_mem_top - base);
-        const uint32_t vram_tot_b = (uint32_t)PVR_RAM_SIZE;
-        const uint32_t vram_avail_b = (uint32_t)pvr_mem_available();
-        uint32_t vram_used_b = (vram_tot_b > vram_avail_b) ? (vram_tot_b - vram_avail_b) : 0u;
-
-        if (vram_used_b > HACC_HUD_ATLAS_BYTES) {
-            vram_used_b -= HACC_HUD_ATLAS_BYTES;
-        }
-        hud->last_cpu_us = hud->acc_cpu_us / hud->acc_frames;
-        hud->last_gpu_us = hud->acc_gpu_us / hud->acc_frames;
-        hud->acc_cpu_us = 0u;
-        hud->acc_gpu_us = 0u;
-        hud->acc_frames = 0u;
-        hud->last_update_us = now_us;
-
-        hud->cpu_hist[hud->hist_head] = hud->last_cpu_us;
-        hud->gpu_hist[hud->hist_head] = hud->last_gpu_us;
-        hud->hist_head = (hud->hist_head + 1u) % HACC_HUD_HIST;
-        if (hud->hist_count < HACC_HUD_HIST) {
-            hud->hist_count++;
-        }
-
-        hud->ram_used_kb = (uint32_t)(used_b >> 10);
-        hud->ram_total_kb = ram_tot_b >> 10;
-        hud->vram_used_kb = vram_used_b >> 10;
-        hud->vram_total_kb = vram_tot_b >> 10;
-        hud->fps_tenths = fps_tenths;
-        hacc_hud_format_lines(hud, hud->last_cpu_us, hud->last_gpu_us);
-    }
+    ram_total_b = (uint32_t)(_arch_mem_top - HACC_HUD_RAM_BASE);
+    hacc_hud_commit_(hud, now_us, fps_tenths,
+                     (uint32_t)(hacc_hud_ram_used_bytes_() >> 10),
+                     ram_total_b >> 10,
+                     hacc_hud_vram_used_bytes_() >> 10,
+                     (uint32_t)PVR_RAM_SIZE >> 10);
 }
 
+/* Send one flat-coloured rectangle through the store queue. Returns the queue position. */
 static inline uint32_t hacc_hud_sq_rect(uint32_t sq,
                                         float x0,
                                         float y0,
@@ -359,6 +501,100 @@ static inline uint32_t hacc_hud_sq_rect(uint32_t sq,
     return sq;
 }
 
+/* Send the box, grid lines and border of one graph. */
+static inline uint32_t hacc_hud_sq_graph_frame_(uint32_t sq,
+                                                float gx,
+                                                float gy,
+                                                float gw,
+                                                float gh,
+                                                float z) {
+    const float line = HACC_HUD_LINE_PX;
+    const float z_grid = z + HACC_HUD_Z_GRID;
+    const float z_border = z + HACC_HUD_Z_BORDER;
+    uint32_t i;
+
+    sq = hacc_hud_sq_rect(sq, gx, gy, gx + gw, gy + gh, z + HACC_HUD_Z_BOX, HACC_HUD_COL_BOX);
+
+    for (i = 1u; i < HACC_HUD_GRID_DIVS; i++) {
+        const float lx = gx + gw * ((float)i * HACC_HUD_GRID_STEP);
+        const float ly = gy + gh * ((float)i * HACC_HUD_GRID_STEP);
+
+        sq = hacc_hud_sq_rect(sq, lx, gy + line, lx + line, gy + gh - line,
+                              z_grid, HACC_HUD_COL_GRID);
+        sq = hacc_hud_sq_rect(sq, gx + line, ly, gx + gw - line, ly + line,
+                              z_grid, HACC_HUD_COL_GRID);
+    }
+
+    sq = hacc_hud_sq_rect(sq, gx, gy, gx + gw, gy + line, z_border, HACC_HUD_COL_BORDER);
+    sq = hacc_hud_sq_rect(sq, gx, gy + gh - line, gx + gw, gy + gh,
+                          z_border, HACC_HUD_COL_BORDER);
+    sq = hacc_hud_sq_rect(sq, gx, gy, gx + line, gy + gh, z_border, HACC_HUD_COL_BORDER);
+    sq = hacc_hud_sq_rect(sq, gx + gw - line, gy, gx + gw, gy + gh,
+                          z_border, HACC_HUD_COL_BORDER);
+    return sq;
+}
+
+/* Where one graph's curve sits: its left edge, baseline, height and sample spacing. */
+typedef struct hacc_hud_plot_ {
+    float left;
+    float base_y;
+    float height;
+    float dx;
+} hacc_hud_plot_t_;
+
+/*
+ * Send one triangle strip that follows the history curve, two vertices per sample. With
+ * to_baseline set, the strip fills from the curve down to the baseline. Otherwise it is a
+ * thin band around the curve, from HACC_HUD_WAVE_ABOVE over it to HACC_HUD_WAVE_BELOW
+ * under it.
+ */
+static inline uint32_t hacc_hud_sq_graph_strip_(const hacc_hud_t *hud,
+                                                const uint32_t *hist,
+                                                uint32_t sq,
+                                                const hacc_hud_plot_t_ *plot,
+                                                bool to_baseline,
+                                                float z,
+                                                uint32_t argb) {
+    const float inv_range = 1.0f / HACC_HUD_RANGE_US;
+    const uint32_t count = hud->hist_count;
+    const uint32_t oldest = (hud->hist_head + HACC_HUD_HIST - count) % HACC_HUD_HIST;
+    const uint32_t x_off = HACC_HUD_HIST - count;
+    uint32_t i;
+
+    for (i = 0u; i < count; i++) {
+        const uint32_t idx = (oldest + i) % HACC_HUD_HIST;
+        float norm = (float)hist[idx] * inv_range;
+        float px;
+        float py;
+        float top;
+        float bottom;
+        uint32_t cmd = PVR_CMD_VERTEX;
+
+        if (norm > 1.0f) {
+            norm = 1.0f;
+        }
+        px = plot->left + (float)(x_off + i) * plot->dx;
+        py = plot->base_y - norm * plot->height;
+        if (to_baseline) {
+            top = py;
+            bottom = plot->base_y;
+        } else {
+            top = py - HACC_HUD_WAVE_ABOVE;
+            bottom = py + HACC_HUD_WAVE_BELOW;
+        }
+        if ((i + 1u) == count) {
+            cmd = PVR_CMD_VERTEX_EOL;
+        }
+        sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX, px, top, z, 0.0f, 0.0f, argb);
+        sq = sh4der_sqsend_vtx(sq, cmd, px, bottom, z, 0.0f, 0.0f, argb);
+    }
+    return sq;
+}
+
+/*
+ * Send one whole graph: frame, filled area and curve. hist is one of the two history rings
+ * in hud. The curve appears once there are two samples.
+ */
 static inline uint32_t hacc_hud_sq_graph(const hacc_hud_t *hud,
                                          const uint32_t *hist,
                                          uint32_t sq,
@@ -367,75 +603,27 @@ static inline uint32_t hacc_hud_sq_graph(const hacc_hud_t *hud,
                                          float gw,
                                          float gh,
                                          float z) {
-    const float iw = 1.0f / HACC_HUD_RANGE_US;
-    const float base_y = gy + gh - 1.0f;
-    const float plot_h = gh - 4.0f;
-    const float dx = (gw - 2.0f) * (1.0f / (float)(HACC_HUD_HIST - 1u));
-    const uint32_t count = hud->hist_count;
-    uint32_t i;
+    hacc_hud_plot_t_ plot;
 
-    sq = hacc_hud_sq_rect(sq, gx, gy, gx + gw, gy + gh, z + 0.1f, HACC_HUD_COL_BOX);
+    plot.left = gx + HACC_HUD_LINE_PX;
+    plot.base_y = gy + gh - HACC_HUD_LINE_PX;
+    plot.height = gh - HACC_HUD_PLOT_HEADROOM;
+    plot.dx = (gw - 2.0f * HACC_HUD_LINE_PX) * (1.0f / (float)(HACC_HUD_HIST - 1u));
 
-    for (i = 1u; i < 4u; i++) {
-        const float lx = gx + gw * ((float)i * 0.25f);
-        const float ly = gy + gh * ((float)i * 0.25f);
-
-        sq = hacc_hud_sq_rect(sq, lx, gy + 1.0f, lx + 1.0f, gy + gh - 1.0f,
-                              z + 0.2f, HACC_HUD_COL_GRID);
-        sq = hacc_hud_sq_rect(sq, gx + 1.0f, ly, gx + gw - 1.0f, ly + 1.0f,
-                              z + 0.2f, HACC_HUD_COL_GRID);
-    }
-
-    sq = hacc_hud_sq_rect(sq, gx, gy, gx + gw, gy + 1.0f, z + 0.3f, HACC_HUD_COL_BORDER);
-    sq = hacc_hud_sq_rect(sq, gx, gy + gh - 1.0f, gx + gw, gy + gh, z + 0.3f, HACC_HUD_COL_BORDER);
-    sq = hacc_hud_sq_rect(sq, gx, gy, gx + 1.0f, gy + gh, z + 0.3f, HACC_HUD_COL_BORDER);
-    sq = hacc_hud_sq_rect(sq, gx + gw - 1.0f, gy, gx + gw, gy + gh, z + 0.3f, HACC_HUD_COL_BORDER);
-
-    if (count >= 2u) {
-        const uint32_t oldest = (hud->hist_head + HACC_HUD_HIST - count) % HACC_HUD_HIST;
-        const uint32_t x_off = HACC_HUD_HIST - count;
-
-        for (i = 0u; i < count; i++) {
-            const uint32_t idx = (oldest + i) % HACC_HUD_HIST;
-            float norm = (float)hist[idx] * iw;
-            float py;
-            float px;
-            uint32_t cmd;
-
-            if (norm > 1.0f) {
-                norm = 1.0f;
-            }
-            px = gx + 1.0f + (float)(x_off + i) * dx;
-            py = base_y - norm * plot_h;
-            cmd = ((i + 1u) == count) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX, px, py, z + 0.4f, 0.0f, 0.0f,
-                                   HACC_HUD_COL_FILL);
-            sq = sh4der_sqsend_vtx(sq, cmd, px, base_y, z + 0.4f, 0.0f, 0.0f,
-                                   HACC_HUD_COL_FILL);
-        }
-
-        for (i = 0u; i < count; i++) {
-            const uint32_t idx = (oldest + i) % HACC_HUD_HIST;
-            float norm = (float)hist[idx] * iw;
-            float py;
-            float px;
-            uint32_t cmd;
-
-            if (norm > 1.0f) {
-                norm = 1.0f;
-            }
-            px = gx + 1.0f + (float)(x_off + i) * dx;
-            py = base_y - norm * plot_h;
-            cmd = ((i + 1u) == count) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX, px, py - 1.2f, z + 0.5f, 0.0f, 0.0f,
-                                   HACC_HUD_COL_WAVE);
-            sq = sh4der_sqsend_vtx(sq, cmd, px, py + 0.2f, z + 0.5f, 0.0f, 0.0f,
-                                   HACC_HUD_COL_WAVE);
-        }
+    sq = hacc_hud_sq_graph_frame_(sq, gx, gy, gw, gh, z);
+    if (hud->hist_count >= 2u) {
+        sq = hacc_hud_sq_graph_strip_(hud, hist, sq, &plot, true,
+                                      z + HACC_HUD_Z_FILL, HACC_HUD_COL_FILL);
+        sq = hacc_hud_sq_graph_strip_(hud, hist, sq, &plot, false,
+                                      z + HACC_HUD_Z_WAVE, HACC_HUD_COL_WAVE);
     }
     return sq;
 }
 
+/*
+ * Draw a text line with its top-left corner at (x, y). scale 1 is the 20-pixel font size.
+ * Call inside the translucent list. Characters outside the font are skipped.
+ */
 static inline void hacc_hud_draw_text_scaled(const hacc_hud_t *hud,
                                              float x,
                                              float y,
@@ -475,43 +663,60 @@ static inline void hacc_hud_draw_text_scaled(const hacc_hud_t *hud,
     sh4der_sqsend_end(sq);
 }
 
+/* Draw a text line at the default size, three quarters of the 20-pixel font. */
 static inline void hacc_hud_draw_text(const hacc_hud_t *hud,
                                       float x,
                                       float y,
                                       float z,
                                       uint32_t argb,
                                       const char *s) {
-    hacc_hud_draw_text_scaled(hud, x, y, z, 0.75f, argb, s);
+    hacc_hud_draw_text_scaled(hud, x, y, z, HACC_HUD_TEXT_SCALE_PLAIN, argb, s);
 }
 
+/*
+ * Draw the whole HUD in the top-left corner: card, two graphs (CPU left, GPU right) and
+ * three text lines. Call inside the translucent list of an open scene. The HUD uses depths
+ * from z to z + HACC_HUD_Z_TEXT.
+ */
 static inline void hacc_hud_draw(const hacc_hud_t *hud, float z) {
-    const float sc = 0.55f;
-    const float mem_w = (float)hacc_saira20_measure(hud->line_mem) * sc + 12.0f;
-    const float card_w = (mem_w > 186.0f) ? mem_w : 186.0f;
-    const float x0 = 8.0f;
-    const float y0 = 8.0f;
-    const float x1 = x0 + card_w;
-    const float y1 = 60.0f;
-    const float gw = (card_w - 18.0f) * 0.5f;
-    const float gh = 22.0f;
-    const float g0x = x0 + 6.0f;
-    const float g1x = g0x + gw + 6.0f;
-    const float gy = y0 + 16.0f;
+    const float sc = HACC_HUD_TEXT_SCALE;
+    const float mem_w = (float)hacc_saira20_measure(hud->line_mem) * sc + HACC_HUD_CARD_TEXT_PAD;
+    const float x0 = HACC_HUD_CARD_X;
+    const float y0 = HACC_HUD_CARD_Y;
+    const float y1 = HACC_HUD_CARD_BOTTOM;
+    const float gh = HACC_HUD_GRAPH_H;
+    const float g0x = x0 + HACC_HUD_CARD_PAD;
+    const float gy = y0 + HACC_HUD_GRAPH_TOP;
+    const float z_edge = z + HACC_HUD_Z_CARD_EDGE;
+    const float z_text = z + HACC_HUD_Z_TEXT;
+    float card_w = HACC_HUD_CARD_MIN_W;
+    float x1;
+    float gw;
+    float g1x;
     uint32_t sq = sh4der_sqsend_begin();
+
+    if (mem_w > card_w) {
+        card_w = mem_w;
+    }
+    x1 = x0 + card_w;
+    gw = (card_w - 3.0f * HACC_HUD_CARD_PAD) * 0.5f;
+    g1x = g0x + gw + HACC_HUD_CARD_PAD;
 
     sq = sh4der_sqsend_hdr(sq, &hud->hdr_panel);
     sq = hacc_hud_sq_rect(sq, x0, y0, x1, y1, z, HACC_HUD_COL_CARD);
-    sq = hacc_hud_sq_rect(sq, x0, y0, x1, y0 + 1.0f, z + 0.05f, HACC_HUD_COL_CARD_EDGE);
-    sq = hacc_hud_sq_rect(sq, x0, y1 - 1.0f, x1, y1, z + 0.05f, HACC_HUD_COL_CARD_EDGE);
+    sq = hacc_hud_sq_rect(sq, x0, y0, x1, y0 + HACC_HUD_LINE_PX,
+                          z_edge, HACC_HUD_COL_CARD_EDGE);
+    sq = hacc_hud_sq_rect(sq, x0, y1 - HACC_HUD_LINE_PX, x1, y1,
+                          z_edge, HACC_HUD_COL_CARD_EDGE);
     sq = hacc_hud_sq_graph(hud, hud->cpu_hist, sq, g0x, gy, gw, gh, z);
     sq = hacc_hud_sq_graph(hud, hud->gpu_hist, sq, g1x, gy, gw, gh, z);
     sh4der_sqsend_end(sq);
 
-    hacc_hud_draw_text_scaled(hud, g0x, y0 + 2.5f, z + 1.0f, sc,
+    hacc_hud_draw_text_scaled(hud, g0x, y0 + HACC_HUD_TEXT_DROP, z_text, sc,
                               HACC_HUD_COL_TEXT_ACCENT, hud->line_cpu);
-    hacc_hud_draw_text_scaled(hud, g1x, y0 + 2.5f, z + 1.0f, sc,
+    hacc_hud_draw_text_scaled(hud, g1x, y0 + HACC_HUD_TEXT_DROP, z_text, sc,
                               HACC_HUD_COL_TEXT, hud->line_gpu);
-    hacc_hud_draw_text_scaled(hud, g0x, gy + gh + 2.5f, z + 1.0f, sc,
+    hacc_hud_draw_text_scaled(hud, g0x, gy + gh + HACC_HUD_TEXT_DROP, z_text, sc,
                               HACC_HUD_COL_TEXT_DIM, hud->line_mem);
 }
 #endif

@@ -17,27 +17,103 @@
  */
 
 #include <kos.h>
+#include <sh4zam/shz_mem.h>
 #include "sh4der_reset.h"
 #include "sh4der_pvrx.h"
 #include "sh4der_sqsend.h"
 #include "sh4der_tilecut.h"
 #include "hacc/hacc.h"
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
+/* Screen width, and the size of the test tile drawn in its top-left corner. */
 #define FB_W           640u
 #define TILE_W         32u
 #define TILE_H         32u
 #define TILE_PX        (TILE_W * TILE_H)
+
+/* Size of the larger virtual register used by the benchmark. */
 #define BIG_W          64u
 #define BIG_H          64u
+
+/* Bytes read back from the framebuffer: the top TILE_H rows at 4 bytes per pixel. */
 #define FB_DL_BYTES    (TILE_H * FB_W * 4u)
 #define DMA_TIMEOUT    2000000u
+
+/* PVR_RENDER_ADDR keeps the framebuffer offset in its low 23 bits. */
+#define FB_OFFSET_MASK 0x007fffffu
+
+/* Base of video memory in the 32-bit access area. */
+#define VRAM_32_BASE   0x05000000u
+
+/* PVR_FB_CFG_2 pixel formats for the render output. */
 #define CFG2_ARGB8888  0x00000006u
 #define CFG2_RGB565    0x00000001u
+
 #define VBUF_BYTES     (512u * 1024u)
 #define OPB_OVERFLOW   3
 #define BENCH_KICKS    20u
+#define PAL_ENTRIES    256u
+
+/* Masks for one ARGB8888 pixel: its blue channel, and its colour without alpha. */
+#define BLUE_MASK      0xffu
+#define RGB_MASK       0x00ffffffu
+
+/* Pixels sampled for the result lines: the tile centre, and points left and right of it. */
+#define PROBE_X        16u
+#define PROBE_Y        16u
+#define LEFT_X         4u
+#define RIGHT_X        24u
+#define FAR_RIGHT_X    28u
+
+/* I1: the colour in R0 carries alpha 0x40 and the colour in ACC2 carries alpha 0xc0. */
+#define I1_R0_ARGB     0x40202020u
+#define I1_ACC2_ARGB   0xc0e0e0e0u
+
+/* I2: clamp range of the first render (R2) and of the re-run into R3. */
+#define I2_R2_MIN      0x00u
+#define I2_R2_MAX      0xc0u
+#define I2_R3_MIN      0x40u
+#define I2_R3_MAX      0x80u
+#define I2_R2_MIN_RGB  0x00000000u
+#define I2_R2_MAX_RGB  0x00c0c0c0u
+#define I2_R3_MIN_RGB  0x00404040u
+#define I2_R3_MAX_RGB  0x00808080u
+
+/* I2: R0 starts at 200 and is multiplied by 128. */
+#define I2_R0_VALUE    200u
+#define I2_MUL_VALUE   128u
+#define I2_R0_ARGB     0xffc8c8c8u
+#define I2_MUL_ARGB    0xff808080u
+
+/* Most differing pixels each test prints before it only counts them. */
+#define I2_PRINT_MAX   4u
+#define I3_PRINT_MAX   2u
+
+/* I3: largest difference still accepted after the RGB565 round trip. */
+#define I3_TOLERANCE   8u
+
+/* I4: colours outside and inside the modifier volume, which starts at x = 16. */
+#define I4_OUT_ARGB    0xff306090u
+#define I4_IN_ARGB     0xffe0a020u
+#define I4_SPLIT_X     16u
+#define I4_POLY_Z      10.0f
+#define I4_VOLUME_Z    100.0f
+
+/* I4: PVR_CHEAP_SHADOW scale for the first render and for the re-run. */
+#define I4_SHADOW_A    0x80u
+#define I4_SHADOW_B    0x40u
+
+#define I5_FILL_ARGB   0xff80a0c0u
+
+/* Which alpha lane one I1 render reads back. */
+enum alpha_case {
+    ALPHA_CASE_A0 = 0,
+    ALPHA_CASE_A1_DST,
+    ALPHA_CASE_A1_SRC,
+    ALPHA_CASE_A0_AFTER
+};
 
 static uint32_t fb_rows[TILE_H * FB_W] __attribute__((aligned(32)));
 static uint32_t tile32[TILE_PX];
@@ -46,10 +122,10 @@ static uint32_t tile32_b[TILE_PX];
 static uint16_t ram_ramp16[TILE_PX] __attribute__((aligned(32)));
 static uint8_t  ram_idx8[TILE_PX] __attribute__((aligned(32)));
 
-static uint32_t pal_lin[256];
-static uint32_t pal_sqrt[256];
-static uint32_t pal_pow2[256];
-static uint32_t pal_aces[256];
+static uint32_t pal_lin[PAL_ENTRIES];
+static uint32_t pal_sqrt[PAL_ENTRIES];
+static uint32_t pal_pow2[PAL_ENTRIES];
+static uint32_t pal_aces[PAL_ENTRIES];
 
 static pvr_ptr_t        vram_ramp16;
 static pvr_ptr_t        vram_idx8;
@@ -60,6 +136,7 @@ static hacc_vreg_t      vr_r5;
 static hacc_vreg_t      vr_big;
 static sh4der_tilecut_t g_cut;
 
+/* Render empty scenes, at most four, until sh4der_tilecut_find has found all it needs. */
 static void init_tilecut(void) {
     int i;
 
@@ -75,6 +152,7 @@ static void init_tilecut(void) {
     printf("tilecut found=%u/%u\n", g_cut.n, g_cut.need);
 }
 
+/* The value an 8-bit red or blue channel has after a round trip through RGB565. */
 static uint8_t q565_rb(uint8_t v) {
     const uint32_t c5 = (uint32_t)v >> 3;
 
@@ -85,10 +163,19 @@ static uint8_t q565_clamp(uint8_t v, uint8_t lo, uint8_t hi) {
     return q565_rb(hacc_impulse_clamp_u8(v, lo, hi));
 }
 
+static uint32_t abs_diff_u8(uint8_t got, uint8_t want) {
+    return (got > want) ? (uint32_t)(got - want) : (uint32_t)(want - got);
+}
+
+/* Blue channel of one pixel of a tile read back with read_fb_tile32. */
+static uint32_t tile_blue(const uint32_t *tile, uint32_t x, uint32_t y) {
+    return tile[y * TILE_W + x] & BLUE_MASK;
+}
+
+/* Copy the top-left tile of the framebuffer into dst. Returns 0, or -1 if the read fails. */
 static int read_fb_tile32(uint32_t *dst) {
-    const uint32_t sof = PVR_GET(PVR_RENDER_ADDR) & 0x007fffffu;
-    const pvr_ptr_t fb = (pvr_ptr_t)(uintptr_t)(0x05000000u | sof);
-    uint32_t x;
+    const uint32_t sof = PVR_GET(PVR_RENDER_ADDR) & FB_OFFSET_MASK;
+    const pvr_ptr_t fb = (pvr_ptr_t)(uintptr_t)(VRAM_32_BASE | sof);
     uint32_t y;
 
     if (sh4der_pvrx_vram_download(fb_rows, fb, FB_DL_BYTES, SH4DER_PVRX_AREA_32,
@@ -96,13 +183,12 @@ static int read_fb_tile32(uint32_t *dst) {
         return -1;
     }
     for (y = 0u; y < TILE_H; y++) {
-        for (x = 0u; x < TILE_W; x++) {
-            dst[y * TILE_W + x] = fb_rows[y * FB_W + x];
-        }
+        shz_memcpy4(&dst[y * TILE_W], &fb_rows[y * FB_W], TILE_W * sizeof(uint32_t));
     }
     return 0;
 }
 
+/* Build an untextured polygon header. The blend settings apply to the translucent list only. */
 static void compile_col_hdr(pvr_poly_hdr_t *hdr,
                             pvr_list_t list,
                             pvr_blend_mode_t src,
@@ -126,6 +212,7 @@ static void compile_col_hdr(pvr_poly_hdr_t *hdr,
     pvr_poly_compile(hdr, &cxt);
 }
 
+/* Build a textured polygon header. The blend settings apply to the translucent list only. */
 static void compile_txr_hdr(pvr_poly_hdr_t *hdr,
                             pvr_list_t list,
                             int fmt,
@@ -155,6 +242,13 @@ static void compile_txr_hdr(pvr_poly_hdr_t *hdr,
     pvr_poly_compile(hdr, &cxt);
 }
 
+/* Draw one quad that covers the test tile at depth z, with the whole texture and one colour. */
+static void tile_rect(const pvr_poly_hdr_t *hdr, float z, uint32_t argb) {
+    hacc_sq_rect(hdr, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, z,
+                 0.0f, 0.0f, 1.0f, 1.0f, argb, argb);
+}
+
+/* Build and upload the grey ramp and the 8-bit index texture, and fill the four palettes. */
 static void init_textures(void) {
     uint32_t x;
     uint32_t y;
@@ -174,7 +268,7 @@ static void init_textures(void) {
     pvr_txr_load(ram_ramp16, vram_ramp16, TILE_PX * 2u);
     pvr_txr_load_ex(ram_idx8, vram_idx8, TILE_W, TILE_H, PVR_TXRLOAD_8BPP);
 
-    for (i = 0u; i < 256u; i++) {
+    for (i = 0u; i < PAL_ENTRIES; i++) {
         pal_lin[i] = 0xff000000u | (i << 16) | (i << 8) | i;
     }
     hacc_lut_fill_sqrt(pal_sqrt);
@@ -182,7 +276,8 @@ static void init_textures(void) {
     hacc_lut_fill_aces(pal_aces);
 }
 
-static uint32_t read_dual_alpha_case(int mode) {
+/* Render one I1 case and return the blue channel at the tile centre. */
+static uint32_t read_dual_alpha_case(enum alpha_case mode) {
     pvr_poly_hdr_t h_r0;
     pvr_poly_hdr_t h_r1;
     pvr_poly_hdr_t h_op;
@@ -195,13 +290,10 @@ static uint32_t read_dual_alpha_case(int mode) {
     compile_col_hdr(&h_flush, PVR_LIST_TR_POLY,
                     PVR_BLEND_ONE, PVR_BLEND_ZERO, true, false, true);
 
-    if (mode == 0) {
-        compile_col_hdr(&h_op, PVR_LIST_TR_POLY,
-                        PVR_BLEND_DESTALPHA, PVR_BLEND_ZERO, false, false, true);
-    } else if (mode == 1) {
+    if (mode == ALPHA_CASE_A1_DST) {
         compile_col_hdr(&h_op, PVR_LIST_TR_POLY,
                         PVR_BLEND_DESTALPHA, PVR_BLEND_ZERO, false, true, true);
-    } else if (mode == 2) {
+    } else if (mode == ALPHA_CASE_A1_SRC) {
         compile_col_hdr(&h_op, PVR_LIST_TR_POLY,
                         PVR_BLEND_SRCALPHA, PVR_BLEND_ZERO, true, false, true);
     } else {
@@ -212,44 +304,32 @@ static uint32_t read_dual_alpha_case(int mode) {
     PVR_SET(PVR_FB_CFG_2, CFG2_ARGB8888);
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_sq_rect(&h_r0, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, 0x40202020u, 0x40202020u);
+    tile_rect(&h_r0, 1.0f, I1_R0_ARGB);
     pvr_list_finish();
 
     pvr_list_begin(PVR_LIST_TR_POLY);
-    if (mode == 0) {
-        hacc_sq_rect(&h_op, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 2.0f,
-                     0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
-    } else if (mode == 1) {
-        hacc_sq_rect(&h_r1, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 2.0f,
-                     0.0f, 0.0f, 1.0f, 1.0f, 0xc0e0e0e0u, 0xc0e0e0e0u);
-        hacc_sq_rect(&h_op, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 3.0f,
-                     0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
-        hacc_sq_rect(&h_flush, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 4.0f,
-                     0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
-    } else if (mode == 2) {
-        hacc_sq_rect(&h_r1, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 2.0f,
-                     0.0f, 0.0f, 1.0f, 1.0f, 0xc0e0e0e0u, 0xc0e0e0e0u);
-        hacc_sq_rect(&h_op, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 3.0f,
-                     0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
+    if (mode == ALPHA_CASE_A0) {
+        tile_rect(&h_op, 2.0f, HACC_COL_WHITE);
     } else {
-        hacc_sq_rect(&h_r1, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 2.0f,
-                     0.0f, 0.0f, 1.0f, 1.0f, 0xc0e0e0e0u, 0xc0e0e0e0u);
-        hacc_sq_rect(&h_op, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 3.0f,
-                     0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
+        tile_rect(&h_r1, 2.0f, I1_ACC2_ARGB);
+        tile_rect(&h_op, 3.0f, HACC_COL_WHITE);
+        if (mode == ALPHA_CASE_A1_DST) {
+            tile_rect(&h_flush, 4.0f, HACC_COL_WHITE);
+        }
     }
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
     read_fb_tile32(tile32);
-    return tile32[16u * TILE_W + 16u] & 255u;
+    return tile_blue(tile32, PROBE_X, PROBE_Y);
 }
 
+/* I1: show that R0.a and ACC2.a are separate alpha lanes. */
 static void run_i1_dual_alpha(void) {
-    const uint32_t a0 = read_dual_alpha_case(0);
-    const uint32_t a1_dst = read_dual_alpha_case(1);
-    const uint32_t a1_src = read_dual_alpha_case(2);
-    const uint32_t a0_after = read_dual_alpha_case(3);
+    const uint32_t a0 = read_dual_alpha_case(ALPHA_CASE_A0);
+    const uint32_t a1_dst = read_dual_alpha_case(ALPHA_CASE_A1_DST);
+    const uint32_t a1_src = read_dual_alpha_case(ALPHA_CASE_A1_SRC);
+    const uint32_t a0_after = read_dual_alpha_case(ALPHA_CASE_A0_AFTER);
 
     printf("I1 DUAL_ALPHA: a0=%02lx(want 40) a1_dst=%02lx(c0 if own) a1_src=%02lx(a8 if own) "
            "a0_after=%02lx(want 40)\n",
@@ -257,6 +337,10 @@ static void run_i1_dual_alpha(void) {
            (unsigned long)a1_src, (unsigned long)a0_after);
 }
 
+/*
+ * I2: render the ramp into R2, re-run the same scene into R3 with a different colour clamp
+ * and no new geometry, then check (R0 * R1) + sat_sub(R2, R3) on every pixel.
+ */
 static void run_i2_multikick_spill(void) {
     hacc_impulse_t imp;
     pvr_poly_hdr_t h_ramp;
@@ -291,19 +375,18 @@ static void run_i2_multikick_spill(void) {
     }
 
     PVR_SET(PVR_FB_CFG_2, CFG2_RGB565);
-    PVR_SET(PVR_COLOR_CLAMP_MIN, 0x00000000u);
-    PVR_SET(PVR_COLOR_CLAMP_MAX, 0x00c0c0c0u);
+    PVR_SET(PVR_COLOR_CLAMP_MIN, I2_R2_MIN_RGB);
+    PVR_SET(PVR_COLOR_CLAMP_MAX, I2_R2_MAX_RGB);
     pvr_scene_begin_rtt(vr_r2.tex, TILE_W, TILE_H + 2u, TILE_W);
     sh4der_pvrx_scene_begun();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_sq_rect(&h_ramp, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
+    tile_rect(&h_ramp, 1.0f, HACC_COL_WHITE);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
 
     hacc_impulse_begin(&imp);
-    hacc_impulse_set_clamp(0x00404040u, 0x00808080u);
+    hacc_impulse_set_clamp(I2_R3_MIN_RGB, I2_R3_MAX_RGB);
     fired = hacc_impulse_kick_rtt(&imp, &vr_r3, &k_r3_us);
     hacc_impulse_end(&imp);
 
@@ -329,22 +412,15 @@ static void run_i2_multikick_spill(void) {
     PVR_SET(PVR_FB_CFG_2, CFG2_ARGB8888);
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_sq_rect(&h_r0, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, 0xffc8c8c8u, 0xffc8c8c8u);
+    tile_rect(&h_r0, 1.0f, I2_R0_ARGB);
     pvr_list_finish();
     pvr_list_begin(PVR_LIST_TR_POLY);
-    hacc_sq_rect(&h_r1_mul, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 2.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, 0xff808080u, 0xff808080u);
-    hacc_sq_rect(&h_vr2, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 3.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
-    hacc_sq_rect(&h_inv_r1, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 4.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
-    hacc_sq_rect(&h_vr3, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 5.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
-    hacc_sq_rect(&h_inv_r1, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 6.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
-    hacc_sq_rect(&h_add_r0_r1, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 7.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
+    tile_rect(&h_r1_mul, 2.0f, I2_MUL_ARGB);
+    tile_rect(&h_vr2, 3.0f, HACC_COL_WHITE);
+    tile_rect(&h_inv_r1, 4.0f, HACC_COL_WHITE);
+    tile_rect(&h_vr3, 5.0f, HACC_COL_WHITE);
+    tile_rect(&h_inv_r1, 6.0f, HACC_COL_WHITE);
+    tile_rect(&h_add_r0_r1, 7.0f, HACC_COL_WHITE);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -353,14 +429,14 @@ static void run_i2_multikick_spill(void) {
     for (y = 0u; y < TILE_H; y++) {
         for (x = 0u; x < TILE_W; x++) {
             const uint8_t src_v = q565_rb((uint8_t)((x * 255u) / (TILE_W - 1u)));
-            const uint8_t r2 = q565_clamp(src_v, 0x00u, 0xc0u);
-            const uint8_t r3 = q565_clamp(src_v, 0x40u, 0x80u);
-            const uint8_t want = hacc_impulse_eval_vreg4_u8(200u, 128u, r2, r3);
-            const uint8_t got = (uint8_t)(tile32[y * TILE_W + x] & 255u);
-            const uint32_t d = (got > want) ? (uint32_t)(got - want) : (uint32_t)(want - got);
+            const uint8_t r2 = q565_clamp(src_v, I2_R2_MIN, I2_R2_MAX);
+            const uint8_t r3 = q565_clamp(src_v, I2_R3_MIN, I2_R3_MAX);
+            const uint8_t want = hacc_impulse_eval_vreg4_u8(I2_R0_VALUE, I2_MUL_VALUE, r2, r3);
+            const uint8_t got = (uint8_t)tile_blue(tile32, x, y);
+            const uint32_t d = abs_diff_u8(got, want);
 
             if (d != 0u) {
-                if (err < 4u) {
+                if (err < I2_PRINT_MAX) {
                     printf("  I2 diff (%lu,%lu) got=%u want=%u r2=%u r3=%u\n",
                            (unsigned long)x, (unsigned long)y, got, want, r2, r3);
                 }
@@ -374,11 +450,18 @@ static void run_i2_multikick_spill(void) {
     printf("I2 MULTIKICK_SPILL: fired=%d k_r3_us=%lu err=%lu/1024 max_d=%lu "
            "s4=%02lx s28=%02lx\n",
            fired, (unsigned long)k_r3_us, (unsigned long)err, (unsigned long)max_d,
-           (unsigned long)(tile32[16u * TILE_W + 4u] & 255u),
-           (unsigned long)(tile32[16u * TILE_W + 28u] & 255u));
+           (unsigned long)tile_blue(tile32, LEFT_X, PROBE_Y),
+           (unsigned long)tile_blue(tile32, FAR_RIGHT_X, PROBE_Y));
 }
 
-static uint32_t verify_vreg_pal(const hacc_vreg_t *vr, const uint32_t tbl[256], const char *tag) {
+/*
+ * Draw virtual register vr to the screen and compare it with the index texture looked up
+ * in palette tbl. tag names the register in the printed lines. Returns the number of pixels
+ * that differ by more than I3_TOLERANCE.
+ */
+static uint32_t verify_vreg_pal(const hacc_vreg_t *vr,
+                                const uint32_t tbl[PAL_ENTRIES],
+                                const char *tag) {
     pvr_poly_hdr_t h_vr;
     uint32_t x;
     uint32_t y;
@@ -389,8 +472,7 @@ static uint32_t verify_vreg_pal(const hacc_vreg_t *vr, const uint32_t tbl[256], 
     PVR_SET(PVR_FB_CFG_2, CFG2_ARGB8888);
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_sq_rect(&h_vr, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
+    tile_rect(&h_vr, 1.0f, HACC_COL_WHITE);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -399,12 +481,12 @@ static uint32_t verify_vreg_pal(const hacc_vreg_t *vr, const uint32_t tbl[256], 
     for (y = 0u; y < TILE_H; y++) {
         for (x = 0u; x < TILE_W; x++) {
             const uint8_t idx = ram_idx8[y * TILE_W + x];
-            const uint8_t want = q565_rb((uint8_t)(tbl[idx] & 255u));
-            const uint8_t got = (uint8_t)(tile32[y * TILE_W + x] & 255u);
-            const uint32_t d = (got > want) ? (uint32_t)(got - want) : (uint32_t)(want - got);
+            const uint8_t want = q565_rb((uint8_t)(tbl[idx] & BLUE_MASK));
+            const uint8_t got = (uint8_t)tile_blue(tile32, x, y);
+            const uint32_t d = abs_diff_u8(got, want);
 
-            if (d > 8u) {
-                if (err < 2u) {
+            if (d > I3_TOLERANCE) {
+                if (err < I3_PRINT_MAX) {
                     printf("  I3 %s diff (%lu,%lu) got=%u want=%u idx=%u\n",
                            tag, (unsigned long)x, (unsigned long)y, got, want, idx);
                 }
@@ -415,6 +497,10 @@ static uint32_t verify_vreg_pal(const hacc_vreg_t *vr, const uint32_t tbl[256], 
     return err;
 }
 
+/*
+ * I3: submit the index texture once, then re-run the scene into R3, R4 and R5 with a
+ * different palette each time, and check all four registers.
+ */
 static void run_i3_pal_hotswap(void) {
     hacc_impulse_t imp;
     pvr_poly_hdr_t h_pal;
@@ -444,8 +530,7 @@ static void run_i3_pal_hotswap(void) {
     pvr_scene_begin_rtt(vr_r2.tex, TILE_W, TILE_H + 2u, TILE_W);
     sh4der_pvrx_scene_begun();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_sq_rect(&h_pal, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
+    tile_rect(&h_pal, 1.0f, HACC_COL_WHITE);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -472,6 +557,10 @@ static void run_i3_pal_hotswap(void) {
            (unsigned long)e2, (unsigned long)e3, (unsigned long)e4, (unsigned long)e5);
 }
 
+/*
+ * I4: check that a modifier volume picks one of two colours per pixel, then re-run a
+ * shadowed scene with a different PVR_CHEAP_SHADOW scale and no new geometry.
+ */
 static void run_i4_modvol_branch(void) {
     pvr_poly_cxt_t cxt;
     pvr_poly_mod_hdr_t hdr_mod;
@@ -498,11 +587,12 @@ static void run_i4_modvol_branch(void) {
     PVR_SET(PVR_FB_CFG_2, CFG2_ARGB8888);
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_modvol_sq_rect_pcm(&hdr_mod, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 10.0f,
-                            0xff306090u, 0xffe0a020u);
+    hacc_modvol_sq_rect_pcm(&hdr_mod, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, I4_POLY_Z,
+                            I4_OUT_ARGB, I4_IN_ARGB);
     pvr_list_finish();
     pvr_list_begin(PVR_LIST_OP_MOD);
-    hacc_modvol_submit_rect(PVR_LIST_OP_MOD, 16.0f, 0.0f, (float)TILE_W, (float)TILE_H, 100.0f);
+    hacc_modvol_submit_rect(PVR_LIST_OP_MOD, (float)I4_SPLIT_X, 0.0f,
+                            (float)TILE_W, (float)TILE_H, I4_VOLUME_Z);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -510,8 +600,8 @@ static void run_i4_modvol_branch(void) {
 
     for (y = 0u; y < TILE_H; y++) {
         for (x = 0u; x < TILE_W; x++) {
-            const uint32_t got = tile32[y * TILE_W + x] & 0x00ffffffu;
-            const uint32_t want = (x >= 16u) ? 0x00e0a020u : 0x00306090u;
+            const uint32_t got = tile32[y * TILE_W + x] & RGB_MASK;
+            const uint32_t want = ((x >= I4_SPLIT_X) ? I4_IN_ARGB : I4_OUT_ARGB) & RGB_MASK;
 
             if (got != want) {
                 err_a++;
@@ -534,21 +624,21 @@ static void run_i4_modvol_branch(void) {
     }
 
     PVR_SET(PVR_FB_CFG_2, CFG2_RGB565);
-    PVR_SET(PVR_CHEAP_SHADOW, hacc_impulse_cheap_shadow_reg(true, 0x80u));
+    PVR_SET(PVR_CHEAP_SHADOW, hacc_impulse_cheap_shadow_reg(true, I4_SHADOW_A));
     pvr_scene_begin_rtt(vr_r2.tex, TILE_W, TILE_H + 2u, TILE_W);
     sh4der_pvrx_scene_begun();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_sq_rect(&hdr_sh, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 10.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
+    tile_rect(&hdr_sh, I4_POLY_Z, HACC_COL_WHITE);
     pvr_list_finish();
     pvr_list_begin(PVR_LIST_OP_MOD);
-    hacc_modvol_submit_rect(PVR_LIST_OP_MOD, 16.0f, 0.0f, (float)TILE_W, (float)TILE_H, 100.0f);
+    hacc_modvol_submit_rect(PVR_LIST_OP_MOD, (float)I4_SPLIT_X, 0.0f,
+                            (float)TILE_W, (float)TILE_H, I4_VOLUME_Z);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
 
     hacc_impulse_begin(&imp);
-    hacc_impulse_set_cheap_shadow(true, 0x40u);
+    hacc_impulse_set_cheap_shadow(true, I4_SHADOW_B);
     fired_sh = hacc_impulse_kick_rtt(&imp, &vr_r3, &us_sh);
     hacc_impulse_end(&imp);
 
@@ -564,8 +654,7 @@ static void run_i4_modvol_branch(void) {
     PVR_SET(PVR_FB_CFG_2, CFG2_ARGB8888);
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_sq_rect(&h_vr2, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
+    tile_rect(&h_vr2, 1.0f, HACC_COL_WHITE);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -573,8 +662,7 @@ static void run_i4_modvol_branch(void) {
 
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    hacc_sq_rect(&h_vr3, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, HACC_COL_WHITE, HACC_COL_WHITE);
+    tile_rect(&h_vr3, 1.0f, HACC_COL_WHITE);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -583,12 +671,16 @@ static void run_i4_modvol_branch(void) {
     printf("I4 MODVOL_BRANCH: if_else_err=%lu/1024 sh_fired=%d sh_us=%lu "
            "r2(L/R)=%02lx/%02lx r3(L/R)=%02lx/%02lx\n",
            (unsigned long)err_a, fired_sh, (unsigned long)us_sh,
-           (unsigned long)(tile32[16u * TILE_W + 4u] & 255u),
-           (unsigned long)(tile32[16u * TILE_W + 24u] & 255u),
-           (unsigned long)(tile32_b[16u * TILE_W + 4u] & 255u),
-           (unsigned long)(tile32_b[16u * TILE_W + 24u] & 255u));
+           (unsigned long)tile_blue(tile32, LEFT_X, PROBE_Y),
+           (unsigned long)tile_blue(tile32, RIGHT_X, PROBE_Y),
+           (unsigned long)tile_blue(tile32_b, LEFT_X, PROBE_Y),
+           (unsigned long)tile_blue(tile32_b, RIGHT_X, PROBE_Y));
 }
 
+/*
+ * Render one flat quad into vr (w by h pixels), re-run it BENCH_KICKS times and return the
+ * mean time of one re-run in microseconds, or 0 if none ran.
+ */
 static uint32_t bench_kicks_size(const hacc_vreg_t *vr, uint32_t w, uint32_t h) {
     hacc_impulse_t imp;
     pvr_poly_hdr_t h_col;
@@ -609,7 +701,7 @@ static uint32_t bench_kicks_size(const hacc_vreg_t *vr, uint32_t w, uint32_t h) 
     sh4der_pvrx_scene_begun();
     pvr_list_begin(PVR_LIST_OP_POLY);
     hacc_sq_rect(&h_col, 0.0f, 0.0f, (float)w, (float)h, 1.0f,
-                 0.0f, 0.0f, 1.0f, 1.0f, 0xff80a0c0u, 0xff80a0c0u);
+                 0.0f, 0.0f, 1.0f, 1.0f, I5_FILL_ARGB, I5_FILL_ARGB);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -633,6 +725,7 @@ static uint32_t bench_kicks_size(const hacc_vreg_t *vr, uint32_t w, uint32_t h) 
     return total_us / ok_n;
 }
 
+/* I5: time the re-runs at 32 x 32 and at 64 x 64. */
 static void run_i5_bench(void) {
     const uint32_t us32 = bench_kicks_size(&vr_r2, TILE_W, TILE_H);
     const uint32_t us64 = bench_kicks_size(&vr_big, BIG_W, BIG_H);

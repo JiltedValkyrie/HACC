@@ -39,6 +39,25 @@
 
 #define MIP_SIDE            64u
 #define MIP_BYTES           16384u
+#define MIP_BLUE_MIN_SIDE   32u
+#define RGB565_BLUE         0x001fu
+#define RGB565_RED          0xf800u
+
+#define LUT_ENTRIES         256u
+#define FOG_ENTRIES         128u
+#define PAL_BANKS           4u
+
+/* Framebuffer address: the offset held in PVR_RENDER_ADDR, seen through the 32-bit area. */
+#define FB_OFFSET_MASK      0x007fffffu
+#define FB_AREA_32_BASE     0x05000000u
+
+/* Half a tile: each 32 x 32 test is split into four 16 x 16 quadrants. */
+#define HALF_TILE           16u
+/* A texel well inside the first and the second half of a tile. */
+#define SAMPLE_LO           4u
+#define SAMPLE_HI           20u
+/* Largest difference accepted between the chip and the CPU reference, in 8-bit steps. */
+#define REF_TOLERANCE       2
 
 static uint32_t fb_rows[TILE_H * FB_W] __attribute__((aligned(32)));
 static uint32_t tile32[TILE_PX];
@@ -53,12 +72,12 @@ static uint16_t ram_bump[TILE_PX] __attribute__((aligned(32)));
 static uint16_t ram_mip[MIP_BYTES / 2u] __attribute__((aligned(32)));
 static uint16_t mip_lvl[MIP_SIDE * MIP_SIDE];
 
-static uint32_t pal_div[256];
-static uint32_t pal_sqrt[256];
-static uint32_t pal_pow2[256];
-static uint32_t pal_aces[256];
-static uint32_t pal_cel[256];
-static float    fog_tbl[128];
+static uint32_t pal_div[LUT_ENTRIES];
+static uint32_t pal_sqrt[LUT_ENTRIES];
+static uint32_t pal_pow2[LUT_ENTRIES];
+static uint32_t pal_aces[LUT_ENTRIES];
+static uint32_t pal_cel[LUT_ENTRIES];
+static float    fog_tbl[FOG_ENTRIES];
 
 static pvr_ptr_t vram_a8;
 static pvr_ptr_t vram_b8;
@@ -68,9 +87,13 @@ static pvr_ptr_t vram_yuv;
 static pvr_ptr_t vram_bump;
 static pvr_ptr_t vram_mip;
 
+/*
+ * Copy the top-left 32 x 32 pixels of the framebuffer just rendered into dst, as 32-bit
+ * pixels. Returns 0, or -1 when the download from video memory fails.
+ */
 static int read_fb_tile32(uint32_t *dst) {
-    const uint32_t sof = PVR_GET(PVR_RENDER_ADDR) & 0x007fffffu;
-    const pvr_ptr_t fb = (pvr_ptr_t)(uintptr_t)(0x05000000u | sof);
+    const uint32_t sof = PVR_GET(PVR_RENDER_ADDR) & FB_OFFSET_MASK;
+    const pvr_ptr_t fb = (pvr_ptr_t)(uintptr_t)(FB_AREA_32_BASE | sof);
     uint32_t x;
     uint32_t y;
 
@@ -86,6 +109,7 @@ static int read_fb_tile32(uint32_t *dst) {
     return 0;
 }
 
+/* Fill every test texture in RAM and load it into video memory. */
 static void init_textures(void) {
     uint32_t x;
     uint32_t y;
@@ -116,11 +140,11 @@ static void init_textures(void) {
         for (x = 0u; x < TILE_W; x += 2u) {
             const uint32_t wi = (y * TILE_W + x) >> 1;
 
-            if (y < 16u && x < 16u) {
+            if (y < HALF_TILE && x < HALF_TILE) {
                 ram_yuv[wi] = hacc_yuv_pack_pair_raw(128u, 128u, 0, 0);
-            } else if (y < 16u && x >= 16u) {
+            } else if (y < HALF_TILE && x >= HALF_TILE) {
                 ram_yuv[wi] = hacc_yuv_pack_pair_s8(128u, 128u, 0, 0);
-            } else if (y >= 16u && x < 16u) {
+            } else if (y >= HALF_TILE && x < HALF_TILE) {
                 ram_yuv[wi] = hacc_yuv_pack_pair_s8(128u, 128u, -88, -88);
             } else {
                 ram_yuv[wi] = hacc_yuv_pack_pair_raw(128u, 128u, -88, -88);
@@ -132,7 +156,7 @@ static void init_textures(void) {
     /* E8 Mipmap: levels 64, 32 = pure BLUE (0x001f); levels 16..1 = pure RED (0xf800). */
     for (s = MIP_SIDE; s >= 1u; s >>= 1) {
         const uint32_t off = hacc_mip_level_offset_texels(s);
-        const uint16_t fill = (s >= 32u) ? 0x001fu : 0xf800u;
+        const uint16_t fill = (s >= MIP_BLUE_MIN_SIDE) ? RGB565_BLUE : RGB565_RED;
         uint32_t n;
 
         for (n = 0u; n < s * s; n++) {
@@ -143,13 +167,14 @@ static void init_textures(void) {
     pvr_txr_load(ram_mip, vram_mip, MIP_BYTES);
 }
 
+/* E1: divide one 8-bit texture by another with a reciprocal palette, 1024 pixels checked. */
 static void run_e1_pal_divide(void) {
     pvr_poly_hdr_t h_num;
     pvr_poly_hdr_t h_div;
     uint32_t i;
     uint32_t err = 0u;
 
-    for (i = 0u; i < 256u; i++) {
+    for (i = 0u; i < LUT_ENTRIES; i++) {
         pal_cel[i] = 0xff000000u | (i << 16) | (i << 8) | i;
     }
     hacc_lut_fill_recip(pal_div, 255u * 64u);
@@ -188,8 +213,13 @@ static void run_e1_pal_divide(void) {
            (unsigned long)(tile32[100] & 255u));
 }
 
+/* E2: draw four quadrants, each through a different palette bank, and check one texel of each. */
 static void run_e2_pal_4bank(void) {
-    pvr_poly_hdr_t h_b[4];
+    const uint32_t i_sqrt = SAMPLE_LO * TILE_W + SAMPLE_LO;
+    const uint32_t i_pow2 = SAMPLE_LO * TILE_W + SAMPLE_HI;
+    const uint32_t i_aces = SAMPLE_HI * TILE_W + SAMPLE_LO;
+    const uint32_t i_cel = SAMPLE_HI * TILE_W + SAMPLE_HI;
+    pvr_poly_hdr_t h_b[PAL_BANKS];
     uint32_t err = 0u;
     uint32_t i;
 
@@ -203,7 +233,7 @@ static void run_e2_pal_4bank(void) {
     hacc_lut_upload_bank(2u, pal_aces);
     hacc_lut_upload_bank(3u, pal_cel);
 
-    for (i = 0u; i < 4u; i++) {
+    for (i = 0u; i < PAL_BANKS; i++) {
         hacc_lut_compile_hdr(&h_b[i], PVR_LIST_OP_POLY, i, (int)TILE_W, (int)TILE_H,
                              vram_a8, PVR_BLEND_ONE, PVR_BLEND_ZERO);
     }
@@ -223,26 +253,27 @@ static void run_e2_pal_4bank(void) {
     sh4der_pvrx_wait_idle();
     read_fb_tile32(tile32);
 
-    if ((tile32[4u * TILE_W + 4u] & 255u) != (pal_sqrt[ram_a8[4u * TILE_W + 4u]] & 255u)) {
+    if ((tile32[i_sqrt] & 255u) != (pal_sqrt[ram_a8[i_sqrt]] & 255u)) {
         err++;
     }
-    if ((tile32[4u * TILE_W + 20u] & 255u) != (pal_pow2[ram_a8[4u * TILE_W + 20u]] & 255u)) {
+    if ((tile32[i_pow2] & 255u) != (pal_pow2[ram_a8[i_pow2]] & 255u)) {
         err++;
     }
-    if ((tile32[20u * TILE_W + 4u] & 255u) != (pal_aces[ram_a8[20u * TILE_W + 4u]] & 255u)) {
+    if ((tile32[i_aces] & 255u) != (pal_aces[ram_a8[i_aces]] & 255u)) {
         err++;
     }
-    if ((tile32[20u * TILE_W + 20u] & 255u) != (pal_cel[ram_a8[20u * TILE_W + 20u]] & 255u)) {
+    if ((tile32[i_cel] & 255u) != (pal_cel[ram_a8[i_cel]] & 255u)) {
         err++;
     }
     printf("E2 PAL_4BANK(sqrt,pow2,aces,cel): err=%lu samples=%lu,%lu,%lu,%lu\n",
            (unsigned long)err,
-           (unsigned long)(tile32[4u * TILE_W + 4u] & 255u),
-           (unsigned long)(tile32[4u * TILE_W + 20u] & 255u),
-           (unsigned long)(tile32[20u * TILE_W + 4u] & 255u),
-           (unsigned long)(tile32[20u * TILE_W + 20u] & 255u));
+           (unsigned long)(tile32[i_sqrt] & 255u),
+           (unsigned long)(tile32[i_pow2] & 255u),
+           (unsigned long)(tile32[i_aces] & 255u),
+           (unsigned long)(tile32[i_cel] & 255u));
 }
 
+/* E3: one layer computes clamp(texture * gain + bias); the red channel is checked. */
 static void run_e3_oargb_fma(void) {
     pvr_poly_hdr_t hdr;
     const int fmt = PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED;
@@ -270,7 +301,7 @@ static void run_e3_oargb_fma(void) {
         const uint32_t want_r = hacc_fma_ref_u8((uint8_t)r8_tex, 0x80u, 0x40u);
         const int32_t d = (int32_t)got_r - (int32_t)want_r;
 
-        if (d > 2 || d < -2) {
+        if (d > REF_TOLERANCE || d < -REF_TOLERANCE) {
             err++;
         }
     }
@@ -280,6 +311,7 @@ static void run_e3_oargb_fma(void) {
            (unsigned long)((tile32[31] >> 16) & 255u));
 }
 
+/* E4: blend red over grey, weighted by the alpha a first quad left in the framebuffer. */
 static void run_e4_alpha_lane(void) {
     hacc_alu_t alu;
     pvr_poly_hdr_t h_a4;
@@ -313,12 +345,12 @@ static void run_e4_alpha_lane(void) {
 
     for (x = 0u; x < TILE_W; x++) {
         const uint32_t r = (tile32[x] >> 16) & 255u;
-        const uint32_t a8 = ((x >> 1) * 17u);
+        const uint32_t a8 = (x >> 1) * 17u;
         const uint32_t want = ((255u * hacc_kbyte(a8)) >> 8) +
                               ((0x88u * hacc_kbyte(255u - a8)) >> 8);
         const int32_t d = (int32_t)r - (int32_t)want;
 
-        if (d > 2 || d < -2) {
+        if (d > REF_TOLERANCE || d < -REF_TOLERANCE) {
             err++;
         }
     }
@@ -329,6 +361,7 @@ static void run_e4_alpha_lane(void) {
            (unsigned long)((tile32[31] >> 16) & 255u));
 }
 
+/* E5: decode the four YUV422 quadrants and print one pixel of each. */
 static void run_e5_yuv_signed(void) {
     pvr_poly_hdr_t hdr;
 
@@ -344,12 +377,13 @@ static void run_e5_yuv_signed(void) {
     read_fb_tile32(tile32);
 
     printf("E5 YUV_SIGNED(raw0,off128,off-88,raw-88): %06lx %06lx %06lx %06lx\n",
-           (unsigned long)(tile32[4u * TILE_W + 4u] & 0xffffffu),
-           (unsigned long)(tile32[4u * TILE_W + 20u] & 0xffffffu),
-           (unsigned long)(tile32[20u * TILE_W + 4u] & 0xffffffu),
-           (unsigned long)(tile32[20u * TILE_W + 20u] & 0xffffffu));
+           (unsigned long)(tile32[SAMPLE_LO * TILE_W + SAMPLE_LO] & 0xffffffu),
+           (unsigned long)(tile32[SAMPLE_LO * TILE_W + SAMPLE_HI] & 0xffffffu),
+           (unsigned long)(tile32[SAMPLE_HI * TILE_W + SAMPLE_LO] & 0xffffffu),
+           (unsigned long)(tile32[SAMPLE_HI * TILE_W + SAMPLE_HI] & 0xffffffu));
 }
 
+/* E6: light a bump map in one pass and print the result at five places along a row. */
 static void run_e6_bump_light(void) {
     pvr_poly_hdr_t hdr;
     const uint32_t k123q = hacc_bump_pack_oargb(0u, 128u, 127u, 64u);
@@ -372,6 +406,7 @@ static void run_e6_bump_light(void) {
            (unsigned long)(tile32[31] & 255u));
 }
 
+/* E7: draw four black strips at growing depth through the fog table and print their red. */
 static void run_e7_fog_ramp(void) {
     pvr_poly_hdr_t hdr;
 
@@ -401,6 +436,7 @@ static void run_e7_fog_ramp(void) {
            (unsigned long)((tile32[28] >> 16) & 255u));
 }
 
+/* E8: draw the mipmapped texture with a small and a large mip bias and print both colours. */
 static void run_e8_mip_bias(void) {
     pvr_poly_hdr_t h_sharp;
     pvr_poly_hdr_t h_blur;
@@ -429,8 +465,8 @@ static void run_e8_mip_bias(void) {
     read_fb_tile32(tile32_b);
 
     printf("E8 MIP_BIAS(0.25 vs 3.75): sharp=%06lx blur=%06lx\n",
-           (unsigned long)(tile32[16u * TILE_W + 16u] & 0xffffffu),
-           (unsigned long)(tile32_b[16u * TILE_W + 16u] & 0xffffffu));
+           (unsigned long)(tile32[HALF_TILE * TILE_W + HALF_TILE] & 0xffffffu),
+           (unsigned long)(tile32_b[HALF_TILE * TILE_W + HALF_TILE] & 0xffffffu));
 }
 
 int main(void) {

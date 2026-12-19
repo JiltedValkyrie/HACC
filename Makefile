@@ -12,7 +12,12 @@ DEPS_DIR       ?= third_party
 SH4DER_PVR_DIR ?= $(DEPS_DIR)/sh4der-pvr
 SH4ZAM_DIR     ?= $(SH4DER_PVR_DIR)/third_party/sh4zam
 KOSMATHS_DIR   ?= $(SH4DER_PVR_DIR)/third_party/kosmaths
+NETLOAD_DIR    ?= $(SH4DER_PVR_DIR)/tools/netload
 HOST_CC        ?= gcc
+PYTHON         ?= python3
+
+# Where the screenshot build of the Tatooine demo writes its pictures, through dcload.
+TATOOINE_SHOT_PREFIX ?= /pc/pvr-shots/tatooine-
 
 CFLAGS  = -O2 -Wall -Wextra -Iinclude \
           -I$(SH4DER_PVR_DIR)/include \
@@ -22,11 +27,13 @@ CFLAGS  = -O2 -Wall -Wextra -Iinclude \
 LIBS    = $(SH4DER_PVR_DIR)/build/libsh4der_core.a \
           $(SH4ZAM_DIR)/build/libsh4zam.a
 
-HACC_HDRS    = $(wildcard include/hacc/*.h include/hacc/*/*.h)
+HACC_HDRS    = $(wildcard include/hacc/*.h include/hacc/*/*.h include/hacc/*/*/*.h)
 DEMO_ELF     = $(OUT_DIR)/hacc_demo_60fps.elf
 FIGHT_ELF    = $(OUT_DIR)/hacc_anime_fight_60fps.elf
+HEAVENLY_ELF = $(OUT_DIR)/hacc_heavenly_warrior_60fps.elf
 TATOOINE_HDR = $(OUT_DIR)/tatooine_baked.h
 TATOOINE_ELF = $(OUT_DIR)/hacc_tatooine_640.elf
+TATOOINE_SHOT_ELF = $(OUT_DIR)/hacc_tatooine_640_shot.elf
 PROBE01_ELF  = $(OUT_DIR)/probe01_alu_proof.elf
 PROBE02_ELF  = $(OUT_DIR)/probe02_shader_doors.elf
 PROBE03_ELF  = $(OUT_DIR)/probe03_shader_vm.elf
@@ -34,9 +41,10 @@ PROBE04_ELF  = $(OUT_DIR)/probe04_alu_extended.elf
 PROBE05_ELF  = $(OUT_DIR)/probe05_impulse_engine.elf
 HOST_TEST    = $(OUT_DIR)/test_hacc_asm
 
-.PHONY: all demo fight tatooine probes deps check-deps test-host clean
+.PHONY: all demo fight heavenly tatooine tatooine-shot probes deps check-deps \
+        check-forbidden test-host clean
 
-all: demo fight probes
+all: demo fight heavenly tatooine probes
 
 deps:
 	sh tools/fetch_deps.sh "$(DEPS_DIR)"
@@ -52,7 +60,12 @@ demo: $(DEMO_ELF)
 
 fight: $(FIGHT_ELF)
 
+heavenly: $(HEAVENLY_ELF)
+
 tatooine: $(TATOOINE_ELF)
+
+# The Tatooine demo built to save two screenshots and quit. Not part of "all".
+tatooine-shot: $(TATOOINE_SHOT_ELF)
 
 probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF) $(PROBE05_ELF)
 
@@ -65,11 +78,19 @@ $(DEMO_ELF): examples/shader_demo_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) check-d
 $(FIGHT_ELF): examples/anime_fight_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) examples/anime_fight_60fps/main.c $(LIBS) -o $@
 
+$(HEAVENLY_ELF): examples/heavenly_warrior_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) examples/heavenly_warrior_60fps/main.c $(LIBS) -o $@
+
 $(TATOOINE_HDR): tools/bake_tatooine.py | $(OUT_DIR)
-	python3 tools/bake_tatooine.py --asset-dir third_party/assets/3d/tatooine --out $@
+	$(PYTHON) tools/bake_tatooine.py --asset-dir third_party/assets/3d/tatooine --out $@
 
 $(TATOOINE_ELF): examples/tatooine_bloom_640/main.c $(TATOOINE_HDR) $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) -I$(OUT_DIR) examples/tatooine_bloom_640/main.c $(LIBS) -o $@
+
+$(TATOOINE_SHOT_ELF): examples/tatooine_bloom_640/main.c $(TATOOINE_HDR) $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) -I$(OUT_DIR) -I$(NETLOAD_DIR) \
+		'-DHACC_TATOOINE_SHOT_PREFIX="$(TATOOINE_SHOT_PREFIX)"' \
+		examples/tatooine_bloom_640/main.c $(NETLOAD_DIR)/sh4der_netload.c $(LIBS) -o $@
 
 $(PROBE01_ELF): probes/01_alu_proof/main.c | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/01_alu_proof/main.c $(LIBS) -o $@
@@ -86,7 +107,12 @@ $(PROBE04_ELF): probes/04_alu_extended/main.c $(HACC_HDRS) | $(OUT_DIR) check-de
 $(PROBE05_ELF): probes/05_impulse_engine/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/05_impulse_engine/main.c $(LIBS) -o $@
 
-test-host: tests/test_hacc_asm.c $(HACC_HDRS) | $(OUT_DIR)
+# Fails on memcpy, memmove, memset, pvr_prim or a <math.h> call in library, demo or test code.
+check-forbidden:
+	$(PYTHON) tools/check_forbidden_calls.py --self-test
+	$(PYTHON) tools/check_forbidden_calls.py
+
+test-host: tests/test_hacc_asm.c $(HACC_HDRS) check-forbidden | $(OUT_DIR)
 	$(HOST_CC) -O2 -Wall -Wextra -Iinclude tests/test_hacc_asm.c -o $(HOST_TEST)
 	$(HOST_TEST)
 

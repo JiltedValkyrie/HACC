@@ -43,7 +43,7 @@ HACC pixel shaders spend only `0.03 – 0.05 ms` on the SH-4 (2 to 10 fullscreen
 
 ## 5. Preset: Twin Sun Late Evening Sand Planet Bloom (`640 x 480` @ `30 FPS`)
 
-Recommended cinema preset verified on `Holly 2.42` (`examples/tatooine_bloom_640/main.c` + `include/hacc/effects/bloom_wide.h`, `29.9 FPS`, `23.74 ms` GPU, `6.75 ms` serial CPU, `10.52 ms` overlapped SH-4):
+Recommended cinema preset verified on `Holly 2.42` (`examples/tatooine_bloom_640/main.c` + `include/hacc/effects/post/bloom_wide.h`, `29.9 FPS`, `23.74 ms` GPU, `6.75 ms` serial CPU, `10.52 ms` overlapped SH-4):
 
 | Stage | Recommended Setting |
 | --- | --- |

@@ -19,9 +19,11 @@
 #include <sh4zam/shz_mem.h>
 #include <dc/asic.h>
 #include <arch/timer.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
+/* Framebuffer width, the small test tile, and the 128 x 128 image with two guard rows. */
 #define FB_W                640u
 #define TILE_W              32u
 #define TILE_H              32u
@@ -32,6 +34,11 @@
 #define BIG_RTT_H           130u
 #define BIG_PX              (BIG_W * BIG_H)
 #define BIG_OUT_BYTES       (BIG_W * BIG_RTT_H * 4u)
+#define BIG_MODULO          ((BIG_W * 4u) / 8u)
+
+/* The 128 x 128 test image: a bright disc on a checkerboard. */
+#define IMG_CENTRE          64
+#define IMG_DISC_R2         900
 
 #define IDX_BYTES           TILE_PX
 #define PAL_ENTRIES         256u
@@ -41,6 +48,10 @@
 #define SH4_RUNS            20u
 #define DIFF_CAP            4u
 
+/* Render address register: offset inside video memory, and the 32-bit area it maps to. */
+#define VRAM_OFF_MASK       0x007fffffu
+#define VRAM_AREA32_BASE    0x05000000u
+
 #define CFG2_ARGB8888       0x00000006u
 #define COL_WHITE           0xffffffffu
 #define VBUF_BYTES          (512u * 1024u)
@@ -49,10 +60,16 @@
 #define SCREEN_TH           15u
 #define TILECUT_TRIES       6u
 
+/* One YUV420 macroblock: 64 bytes of U, 64 of V, then 256 of Y. */
 #define YUV_MB_BYTES        384u
+#define YUV_U_BYTES         64u
+#define YUV_V_OFFSET        64u
+#define YUV_Y_OFFSET        128u
+#define YUV_Y_BYTES         256u
 #define YUV_MB_COUNT        4u
 #define YUV_TEX_BYTES       (TILE_W * TILE_H * 2u)
 
+/* Operations of the small blend-mode program that T12 runs on the chip. */
 enum pvr_vm_op {
     VM_LOAD_TEX,
     VM_MUL_TEX,
@@ -64,6 +81,7 @@ enum pvr_vm_op {
     VM_ACC2_MUL_R0
 };
 
+/* One program step: the operation and the texture it reads. */
 typedef struct {
     uint8_t   op;
     pvr_ptr_t tex;
@@ -96,14 +114,17 @@ static uint32_t fb_cfg2_saved;
 static asic_evt_handler_entry_t kick_prev;
 static volatile uint32_t kick_done;
 
+/* Stop a value at 255. */
 static uint32_t clamp255(uint32_t v) {
     return (v > 255u) ? 255u : v;
 }
 
+/* Chip multiply factor: 255 counts as 256. */
 static uint32_t kbyte(uint32_t x) {
     return x + (x == 255u);
 }
 
+/* Send one quad from (0, 0) to (w, h) with the given texture window through the store queue. */
 static void send_quad_uv(const pvr_poly_hdr_t *hdr, float w, float h, float z,
                          float u0, float v0, float u1, float v1, uint32_t argb) {
     uint32_t sq = sh4der_sqsend_begin();
@@ -116,6 +137,10 @@ static void send_quad_uv(const pvr_poly_hdr_t *hdr, float w, float h, float z,
     sh4der_sqsend_end(sq);
 }
 
+/*
+ * Build a header for a textured quad. The blend arguments apply to the translucent list;
+ * src_acc2 and dst_acc2 pick the second accumulation buffer.
+ */
 static void compile_txr_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list, int fmt, int tw, int th,
                             pvr_ptr_t tex, pvr_blend_mode_t src, pvr_blend_mode_t dst,
                             bool src_acc2, bool dst_acc2) {
@@ -138,6 +163,7 @@ static void compile_txr_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list, int fmt, int t
     pvr_poly_compile(hdr, &cxt);
 }
 
+/* Build a header for an untextured quad, with the same blend arguments. */
 static void compile_col_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list,
                             pvr_blend_mode_t src, pvr_blend_mode_t dst,
                             bool src_acc2, bool dst_acc2) {
@@ -157,9 +183,10 @@ static void compile_col_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list,
     pvr_poly_compile(hdr, &cxt);
 }
 
+/* Copy the top-left tile of the 32-bit framebuffer to dst. Returns 0 on success. */
 static int read_fb_tile32(uint32_t *dst) {
-    const uint32_t sof = PVR_GET(PVR_RENDER_ADDR) & 0x007fffffu;
-    const pvr_ptr_t fb = (pvr_ptr_t)(uintptr_t)(0x05000000u | sof);
+    const uint32_t sof = PVR_GET(PVR_RENDER_ADDR) & VRAM_OFF_MASK;
+    const pvr_ptr_t fb = (pvr_ptr_t)(uintptr_t)(VRAM_AREA32_BASE | sof);
     uint32_t x;
     uint32_t y;
 
@@ -175,6 +202,7 @@ static int read_fb_tile32(uint32_t *dst) {
     return 0;
 }
 
+/* Fill the five index textures and the 128 x 128 image with patterns and upload them. */
 static void init_inputs(void) {
     uint32_t x;
     uint32_t y;
@@ -192,12 +220,12 @@ static void init_inputs(void) {
     }
     for (y = 0u; y < BIG_H; y++) {
         for (x = 0u; x < BIG_W; x++) {
-            const int dx = (int)x - 64;
-            const int dy = (int)y - 64;
+            const int dx = (int)x - IMG_CENTRE;
+            const int dy = (int)y - IMG_CENTRE;
             const int r2 = dx * dx + dy * dy;
             uint32_t v = (x * 2u + y) & 127u;
 
-            if (r2 < 900) {
+            if (r2 < IMG_DISC_R2) {
                 v += 96u;
             } else if (((x >> 4) ^ (y >> 4)) & 1u) {
                 v += 48u;
@@ -213,6 +241,7 @@ static void init_inputs(void) {
     pvr_txr_load_ex(img128_ram, vram_img128, BIG_W, BIG_H, PVR_TXRLOAD_8BPP);
 }
 
+/* Palette bank 0 is a grey ramp; bank 1 is the same ramp divided by four. */
 static void set_pal_linear_and_qtr(void) {
     uint32_t i;
 
@@ -225,6 +254,7 @@ static void set_pal_linear_and_qtr(void) {
     }
 }
 
+/* T11: find which rounding rule the chip uses when both blend factors are active. */
 static void run_t11_blend_law(void) {
     pvr_poly_hdr_t h_op;
     pvr_poly_hdr_t h_tr;
@@ -277,6 +307,7 @@ static void run_t11_blend_law(void) {
            (unsigned long)err_a, (unsigned long)err_b, (unsigned long)err_c);
 }
 
+/* Draw a program as one scene: loads go to the opaque list, every other step blends. */
 static void pvr_vm_exec(const pvr_vm_insn_t *prog, uint32_t count, float w, float h) {
     pvr_poly_hdr_t hdr;
     uint32_t k;
@@ -351,6 +382,7 @@ static void pvr_vm_exec(const pvr_vm_insn_t *prog, uint32_t count, float w, floa
     sh4der_pvrx_wait_idle();
 }
 
+/* Work out on the CPU what a program gives for one pixel. */
 static uint32_t vm_ref_eval(const uint8_t *ops, const uint8_t *vals, uint32_t n) {
     uint32_t r0 = 0u;
     uint32_t r1 = 0u;
@@ -380,6 +412,7 @@ static uint32_t vm_ref_eval(const uint8_t *ops, const uint8_t *vals, uint32_t n)
     return r0;
 }
 
+/* T12: run two programs on the chip and compare every pixel with the CPU result. */
 static void run_t12_vm(void) {
     const uint32_t fmt0 = PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_TWIDDLED | PVR_TXRFMT_8BPP_PAL(0);
     const pvr_vm_insn_t prog_a[6] = {
@@ -442,6 +475,7 @@ static void run_t12_vm(void) {
            (unsigned long)err_a, (unsigned long)err_b);
 }
 
+/* Render-done interrupt: pass it to the handler that was there before, then count it. */
 static void kick_evt_handler(uint32_t code, void *data) {
     (void)data;
     if (kick_prev.hdl) {
@@ -450,6 +484,7 @@ static void kick_evt_handler(uint32_t code, void *data) {
     kick_done++;
 }
 
+/* CPU version of the edge filter, for the reference result and the timing comparison. */
 static void sh4_laplacian_128(void) {
     uint32_t x;
     uint32_t y;
@@ -470,6 +505,10 @@ static void sh4_laplacian_128(void) {
     }
 }
 
+/*
+ * T13/T14: run the edge filter on the chip into a 32-bit off-screen target, restart the
+ * render several times without sending the geometry again, and time it against the CPU.
+ */
 static void run_t13_t14_laplacian128(void) {
     pvr_poly_hdr_t h_c;
     pvr_poly_hdr_t h_nb_load;
@@ -478,9 +517,15 @@ static void run_t13_t14_laplacian128(void) {
     pvr_poly_hdr_t h_add_r1;
     const int fmt0 = PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_TWIDDLED | PVR_TXRFMT_8BPP_PAL(0);
     const int fmt1 = PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_TWIDDLED | PVR_TXRFMT_8BPP_PAL(1);
+    const float bw = (float)BIG_W;
+    const float bh = (float)BIG_H;
     const float du = 1.0f / (float)BIG_W;
     const float dv = 1.0f / (float)BIG_H;
-    uint32_t old_ra, old_ra2, old_rm, old_cx, old_cy;
+    uint32_t old_ra;
+    uint32_t old_ra2;
+    uint32_t old_rm;
+    uint32_t old_cx;
+    uint32_t old_cy;
     uint32_t out_off;
     uint64_t t0;
     uint64_t t1;
@@ -501,7 +546,8 @@ static void run_t13_t14_laplacian128(void) {
                     PVR_BLEND_ONE, PVR_BLEND_ZERO, false, true);
     compile_txr_hdr(&h_nb_add, PVR_LIST_TR_POLY, fmt1, (int)BIG_W, (int)BIG_H, vram_img128,
                     PVR_BLEND_ONE, PVR_BLEND_ONE, false, true);
-    compile_col_hdr(&h_inv, PVR_LIST_TR_POLY, PVR_BLEND_INVDESTCOLOR, PVR_BLEND_ZERO, false, false);
+    compile_col_hdr(&h_inv, PVR_LIST_TR_POLY, PVR_BLEND_INVDESTCOLOR, PVR_BLEND_ZERO,
+                    false, false);
     compile_col_hdr(&h_add_r1, PVR_LIST_TR_POLY, PVR_BLEND_ONE, PVR_BLEND_ONE, true, false);
 
     if (!sh4der_tilecut_begin(&cut, 4u, 5u)) {
@@ -511,16 +557,16 @@ static void run_t13_t14_laplacian128(void) {
 
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    send_quad_uv(&h_c, (float)BIG_W, (float)BIG_H, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE);
+    send_quad_uv(&h_c, bw, bh, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE);
     pvr_list_finish();
     pvr_list_begin(PVR_LIST_TR_POLY);
-    send_quad_uv(&h_nb_load, (float)BIG_W, (float)BIG_H, 2.0f, -du, 0.0f, 1.0f - du, 1.0f, COL_WHITE);
-    send_quad_uv(&h_nb_add,  (float)BIG_W, (float)BIG_H, 3.0f,  du, 0.0f, 1.0f + du, 1.0f, COL_WHITE);
-    send_quad_uv(&h_nb_add,  (float)BIG_W, (float)BIG_H, 4.0f, 0.0f, -dv, 1.0f, 1.0f - dv, COL_WHITE);
-    send_quad_uv(&h_nb_add,  (float)BIG_W, (float)BIG_H, 5.0f, 0.0f,  dv, 1.0f, 1.0f + dv, COL_WHITE);
-    send_quad_uv(&h_inv,     (float)BIG_W, (float)BIG_H, 6.0f, 0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE);
-    send_quad_uv(&h_add_r1,  (float)BIG_W, (float)BIG_H, 7.0f, 0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE);
-    send_quad_uv(&h_inv,     (float)BIG_W, (float)BIG_H, 8.0f, 0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE);
+    send_quad_uv(&h_nb_load, bw, bh, 2.0f, -du, 0.0f, 1.0f - du, 1.0f, COL_WHITE);
+    send_quad_uv(&h_nb_add,  bw, bh, 3.0f,  du, 0.0f, 1.0f + du, 1.0f, COL_WHITE);
+    send_quad_uv(&h_nb_add,  bw, bh, 4.0f, 0.0f, -dv, 1.0f, 1.0f - dv, COL_WHITE);
+    send_quad_uv(&h_nb_add,  bw, bh, 5.0f, 0.0f,  dv, 1.0f, 1.0f + dv, COL_WHITE);
+    send_quad_uv(&h_inv,     bw, bh, 6.0f, 0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE);
+    send_quad_uv(&h_add_r1,  bw, bh, 7.0f, 0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE);
+    send_quad_uv(&h_inv,     bw, bh, 8.0f, 0.0f, 0.0f, 1.0f, 1.0f, COL_WHITE);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -534,10 +580,10 @@ static void run_t13_t14_laplacian128(void) {
     sh4der_pvrx_wait_hook(0);
     kick_prev = asic_evt_set_handler(ASIC_EVT_PVR_RENDERDONE_TSP, kick_evt_handler, NULL);
 
-    out_off = old_ra & 0x007fffffu;
+    out_off = old_ra & VRAM_OFF_MASK;
     PVR_SET(PVR_RENDER_ADDR, old_ra);
     PVR_SET(PVR_RENDER_ADDR_2, old_ra);
-    PVR_SET(PVR_RENDER_MODULO, (BIG_W * 4u) / 8u);
+    PVR_SET(PVR_RENDER_MODULO, BIG_MODULO);
     PVR_SET(PVR_PCLIP_X, ((BIG_W - 1u) << 16) | 0u);
     PVR_SET(PVR_PCLIP_Y, ((BIG_RTT_H - 1u) << 16) | 0u);
     PVR_SET(PVR_FB_CFG_2, CFG2_ARGB8888);
@@ -569,7 +615,7 @@ static void run_t13_t14_laplacian128(void) {
     sh4der_tilecut_end(&cut);
 
     t0 = timer_us_gettime64();
-    sh4der_pvrx_vram_download(out32_ram, (pvr_ptr_t)(uintptr_t)(0x05000000u | out_off),
+    sh4der_pvrx_vram_download(out32_ram, (pvr_ptr_t)(uintptr_t)(VRAM_AREA32_BASE | out_off),
                               BIG_OUT_BYTES, SH4DER_PVRX_AREA_32,
                               SH4DER_PVRX_END_POLL, DMA_TIMEOUT);
     t1 = timer_us_gettime64();
@@ -609,24 +655,27 @@ static void run_t13_t14_laplacian128(void) {
         }
     }
 
-    printf("T13/14 LAP128_32B: fired=%d nz=%lu err=%lu/15876 max_d=%lu pvr_kick_us=%lu dl_us=%lu sh4_us=%lu\n",
+    printf("T13/14 LAP128_32B: fired=%d nz=%lu err=%lu/15876 max_d=%lu "
+           "pvr_kick_us=%lu dl_us=%lu sh4_us=%lu\n",
            fired, (unsigned long)nz32, (unsigned long)err, (unsigned long)max_d,
            (unsigned long)(kick_us / KICK_RUNS), (unsigned long)dl_us,
            (unsigned long)(sh4_us / SH4_RUNS));
 }
 
+/* Fill one macroblock with a flat colour. */
 static void fill_yuv_mb(uint8_t *dst, uint8_t yv, uint8_t uv, uint8_t vv) {
     uint32_t i;
 
-    for (i = 0u; i < 64u; i++) {
+    for (i = 0u; i < YUV_U_BYTES; i++) {
         dst[i] = uv;
-        dst[64u + i] = vv;
+        dst[YUV_V_OFFSET + i] = vv;
     }
-    for (i = 0u; i < 256u; i++) {
-        dst[128u + i] = yv;
+    for (i = 0u; i < YUV_Y_BYTES; i++) {
+        dst[YUV_Y_OFFSET + i] = yv;
     }
 }
 
+/* T15: push four flat macroblocks through the YUV converter and read back the colours. */
 static void run_t15_yuv(void) {
     pvr_poly_hdr_t h_yuv;
     uint64_t t0;
@@ -667,6 +716,31 @@ static void run_t15_yuv(void) {
            (unsigned long)(tile32[24u * TILE_W + 24u] & 0xffffffu));
 }
 
+/* Fill one modifier-volume triangle that lies flat at depth z. */
+static void set_mod_tri(pvr_modifier_vol_t *tri, float ax, float ay, float bx, float by,
+                        float cx, float cy, float z) {
+    tri->flags = PVR_CMD_VERTEX_EOL;
+    tri->ax = ax;
+    tri->ay = ay;
+    tri->az = z;
+    tri->bx = bx;
+    tri->by = by;
+    tri->bz = z;
+    tri->cx = cx;
+    tri->cy = cy;
+    tri->cz = z;
+    tri->d1 = 0u;
+    tri->d2 = 0u;
+    tri->d3 = 0u;
+    tri->d4 = 0u;
+    tri->d5 = 0u;
+    tri->d6 = 0u;
+}
+
+/*
+ * Send a modifier volume made of a front and a back rectangle, two triangles each.
+ * last_mode says whether the volume includes or excludes the pixels it covers.
+ */
 static void send_mod_box(float x0, float y0, float x1, float y1,
                          float zf, float zb, uint32_t last_mode) {
     static pvr_mod_hdr_t mh_other;
@@ -676,29 +750,10 @@ static void send_mod_box(float x0, float y0, float x1, float y1,
     pvr_mod_compile(&mh_other, PVR_LIST_OP_MOD, PVR_MODIFIER_OTHER_POLY, PVR_CULLING_NONE);
     pvr_mod_compile(&mh_last, PVR_LIST_OP_MOD, last_mode, PVR_CULLING_NONE);
 
-    mv[0].flags = PVR_CMD_VERTEX_EOL;
-    mv[0].ax = x0; mv[0].ay = y0; mv[0].az = zf;
-    mv[0].bx = x1; mv[0].by = y0; mv[0].bz = zf;
-    mv[0].cx = x0; mv[0].cy = y1; mv[0].cz = zf;
-    mv[0].d1 = mv[0].d2 = mv[0].d3 = mv[0].d4 = mv[0].d5 = mv[0].d6 = 0u;
-
-    mv[1].flags = PVR_CMD_VERTEX_EOL;
-    mv[1].ax = x1; mv[1].ay = y0; mv[1].az = zf;
-    mv[1].bx = x1; mv[1].by = y1; mv[1].bz = zf;
-    mv[1].cx = x0; mv[1].cy = y1; mv[1].cz = zf;
-    mv[1].d1 = mv[1].d2 = mv[1].d3 = mv[1].d4 = mv[1].d5 = mv[1].d6 = 0u;
-
-    mv[2].flags = PVR_CMD_VERTEX_EOL;
-    mv[2].ax = x0; mv[2].ay = y0; mv[2].az = zb;
-    mv[2].bx = x1; mv[2].by = y0; mv[2].bz = zb;
-    mv[2].cx = x0; mv[2].cy = y1; mv[2].cz = zb;
-    mv[2].d1 = mv[2].d2 = mv[2].d3 = mv[2].d4 = mv[2].d5 = mv[2].d6 = 0u;
-
-    mv[3].flags = PVR_CMD_VERTEX_EOL;
-    mv[3].ax = x1; mv[3].ay = y0; mv[3].az = zb;
-    mv[3].bx = x1; mv[3].by = y1; mv[3].bz = zb;
-    mv[3].cx = x0; mv[3].cy = y1; mv[3].cz = zb;
-    mv[3].d1 = mv[3].d2 = mv[3].d3 = mv[3].d4 = mv[3].d5 = mv[3].d6 = 0u;
+    set_mod_tri(&mv[0], x0, y0, x1, y0, x0, y1, zf);
+    set_mod_tri(&mv[1], x1, y0, x1, y1, x0, y1, zf);
+    set_mod_tri(&mv[2], x0, y0, x1, y0, x0, y1, zb);
+    set_mod_tri(&mv[3], x1, y0, x1, y1, x0, y1, zb);
 
     sh4der_sqsend_bytes_run(&mh_other, sizeof mh_other);
     sh4der_sqsend_bytes_run(&mv[0], sizeof mv[0]);
@@ -708,6 +763,7 @@ static void send_mod_box(float x0, float y0, float x1, float y1,
     sh4der_sqsend_bytes_run(&mv[3], sizeof mv[3]);
 }
 
+/* T16: a quad with two textures, where modifier volumes pick the texture for each pixel. */
 static void run_t16_modvol_2param(void) {
     static pvr_poly_mod_hdr_t h_recv;
     static pvr_vertex_tpcm_t rv[4];
@@ -735,10 +791,21 @@ static void run_t16_modvol_2param(void) {
         const float pv = (i & 2u) ? 1.0f : 0.0f;
 
         rv[i].flags = (i == 3u) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-        rv[i].x = px; rv[i].y = py; rv[i].z = 1.0f;
-        rv[i].u0 = pu; rv[i].v0 = pv; rv[i].argb0 = COL_WHITE; rv[i].oargb0 = 0u;
-        rv[i].u1 = pu; rv[i].v1 = pv; rv[i].argb1 = COL_WHITE; rv[i].oargb1 = 0u;
-        rv[i].d1 = rv[i].d2 = rv[i].d3 = rv[i].d4 = 0u;
+        rv[i].x = px;
+        rv[i].y = py;
+        rv[i].z = 1.0f;
+        rv[i].u0 = pu;
+        rv[i].v0 = pv;
+        rv[i].argb0 = COL_WHITE;
+        rv[i].oargb0 = 0u;
+        rv[i].u1 = pu;
+        rv[i].v1 = pv;
+        rv[i].argb1 = COL_WHITE;
+        rv[i].oargb1 = 0u;
+        rv[i].d1 = 0u;
+        rv[i].d2 = 0u;
+        rv[i].d3 = 0u;
+        rv[i].d4 = 0u;
     }
 
     sh4der_pvrx_scene_begin();
@@ -771,6 +838,7 @@ static void run_t16_modvol_2param(void) {
            (unsigned long)idx_b[6u * TILE_W + 6u]);
 }
 
+/* Run the six tests in 32-bit video mode, then shut the PVR down and return. */
 int main(void) {
     pvr_init_params_t params = {
         { PVR_BINSIZE_16, PVR_BINSIZE_16, PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_0 },

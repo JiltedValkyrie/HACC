@@ -1,7 +1,7 @@
 /*
  * HACC Material Function: Sun-Marched Volumetric Clouds
  *
- * File: shaders/vol_cloud.hacc
+ * File: docs/language/examples/volume/vol_cloud.hacc
  * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
  * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
  *

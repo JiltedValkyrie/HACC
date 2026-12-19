@@ -10,7 +10,7 @@ No Dreamcast SDK or external library is required to compile and run the HACC-ASM
 make test-host
 ```
 
-This builds and executes `tests/test_hacc_asm.c` (`test_hacc_asm: ALL 7 SUITES PASS`, `0` warnings).
+This builds and executes `tests/test_hacc_asm.c` (`test_hacc_asm: ALL 11 SUITES PASS`, `0` warnings).
 
 ## 2. Dreamcast Toolchain & Opt-In Pinned Dependencies
 
@@ -23,12 +23,12 @@ make deps
 make
 ```
 
-Pinned dependency commits fetched by `tools/fetch_deps.sh`:
+`tools/fetch_deps.sh` fetches SH4DER-PVR at a pinned commit, then fetches KOSMOS Maths and SH4ZAM at the commits SH4DER-PVR itself pins as submodules, so the three always match:
 
 | Dependency | Repository | Pinned Commit | License Note |
 | --- | --- | --- | --- |
-| `SH4DER-PVR` | `JiltedValkyrie/SH4DER-PVR` | `e3006d5` | **NOT MIT** (`SH4DER-PVR/LICENSE`) |
-| `kosmaths` | `JiltedValkyrie/kosmaths` | `c9ca408` | MIT (bridge to SH4ZAM; separate project) |
+| `SH4DER-PVR` | `JiltedValkyrie/SH4DER-PVR` | `a2059d3` | **NOT MIT** (`SH4DER-PVR/LICENSE`) |
+| `kosmaths` | `JiltedValkyrie/kosmaths` | `e119f73` | MIT (bridge to SH4ZAM; separate project) |
 | `sh4zam` | `gyrovorbis/sh4zam` | `60eda9e` | MIT (Falco Girgis / SH4ZAM Contributors) |
 
 Re-running `make deps` is idempotent and skips cloning/building when pins and `.a` archives already match.

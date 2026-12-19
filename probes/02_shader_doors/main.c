@@ -16,9 +16,11 @@
 #include "sh4der_pvrx.h"
 #include "sh4der_sqsend.h"
 #include <sh4zam/shz_mem.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
+/* Framebuffer width, the test tile, and the render target with its two guard rows. */
 #define FB_W                640u
 #define TILE_W              32u
 #define TILE_H              32u
@@ -31,12 +33,28 @@
 #define PAL_ENTRIES         256u
 #define DMA_TIMEOUT         2000000u
 
+/* Render address register: offset inside video memory, and the 32-bit area it maps to. */
+#define VRAM_OFF_MASK       0x007fffffu
+#define VRAM_AREA32_BASE    0x05000000u
+
 #define CFG2_565            0x00000001u
 #define CFG2_XRGB8888       0x00000005u
 #define CFG2_ARGB8888       0x00000006u
 
 #define COL_WHITE           0xffffffffu
 #define COL_BLACK           0xff000000u
+
+/* T6: four colours with different alpha bytes, to show the byte order of a 32-bit target. */
+#define T6_COL_RED          0xaaff0000u
+#define T6_COL_GREEN        0x5500ff00u
+#define T6_COL_BLUE         0x110000ffu
+#define T6_COL_MIXED        0x80123456u
+
+/* T7: bump-map offset colours (K1, K2, K3, Q) that isolate sin(S), cos(R) and cos(R - 64). */
+#define BUMP_K_SIN          0x00ff0000u
+#define BUMP_K_COS          0x80007f00u
+#define BUMP_K_COS_Q64      0x80007f40u
+#define SAMPLE_COUNT        9u
 #define VBUF_BYTES          (512u * 1024u)
 #define OPB_OVERFLOW        3
 #define DIFF_CAP            4u
@@ -60,16 +78,19 @@ static pvr_ptr_t rtt_a;
 
 static uint32_t fb_cfg2_saved;
 
+/* Chip multiply: a factor of 255 counts as 256, then the product shifts right by 8. */
 static uint32_t mul256(uint32_t c, uint32_t f) {
     const uint32_t k = (f == 255u) ? 256u : f;
 
     return (c * k) >> 8;
 }
 
+/* Stop a value at 255. */
 static uint32_t clamp255(uint32_t v) {
     return (v > 255u) ? 255u : v;
 }
 
+/* Send one quad with a base colour and an offset colour through the store queue. */
 static void send_quad_col(const pvr_poly_hdr_t *hdr, float x0, float y0, float x1, float y1,
                           float z, uint32_t argb, uint32_t oargb) {
     uint32_t sq = ksma_sqsend_begin();
@@ -82,18 +103,22 @@ static void send_quad_col(const pvr_poly_hdr_t *hdr, float x0, float y0, float x
     ksma_sqsend_end(sq);
 }
 
+/* Send one tile-sized quad with a different depth at each corner. */
 static void send_quad_z4(const pvr_poly_hdr_t *hdr, float z00, float z10, float z01, float z11,
                          uint32_t argb) {
+    const float w = (float)TILE_W;
+    const float h = (float)TILE_H;
     uint32_t sq = ksma_sqsend_begin();
 
     sq = ksma_sqsend_hdr(sq, hdr);
-    sq = ksma_sqsend_vtx(sq, PVR_CMD_VERTEX,     0.0f,          0.0f,          z00, 0.0f, 0.0f, argb);
-    sq = ksma_sqsend_vtx(sq, PVR_CMD_VERTEX,     (float)TILE_W, 0.0f,          z10, 1.0f, 0.0f, argb);
-    sq = ksma_sqsend_vtx(sq, PVR_CMD_VERTEX,     0.0f,          (float)TILE_H, z01, 0.0f, 1.0f, argb);
-    sq = ksma_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL, (float)TILE_W, (float)TILE_H, z11, 1.0f, 1.0f, argb);
+    sq = ksma_sqsend_vtx(sq, PVR_CMD_VERTEX,     0.0f, 0.0f, z00, 0.0f, 0.0f, argb);
+    sq = ksma_sqsend_vtx(sq, PVR_CMD_VERTEX,     w,    0.0f, z10, 1.0f, 0.0f, argb);
+    sq = ksma_sqsend_vtx(sq, PVR_CMD_VERTEX,     0.0f, h,    z01, 0.0f, 1.0f, argb);
+    sq = ksma_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL, w,    h,    z11, 1.0f, 1.0f, argb);
     ksma_sqsend_end(sq);
 }
 
+/* Build a header for an untextured quad. The blend arguments apply to the translucent list. */
 static void compile_col_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list,
                             pvr_blend_mode_t src, pvr_blend_mode_t dst,
                             pvr_fog_type_t fog) {
@@ -115,6 +140,7 @@ static void compile_col_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list,
     pvr_poly_compile(hdr, &cxt);
 }
 
+/* Build a header for a textured tile-sized quad; specular turns the offset colour on. */
 static void compile_txr_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list, int fmt, pvr_ptr_t tex,
                             pvr_blend_mode_t src, pvr_blend_mode_t dst,
                             pvr_txr_shading_mode_t env, bool specular) {
@@ -136,9 +162,10 @@ static void compile_txr_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list, int fmt, pvr_p
     pvr_poly_compile(hdr, &cxt);
 }
 
+/* Copy the top-left tile of the 32-bit framebuffer to dst. Returns 0 on success. */
 static int read_fb_tile32(uint32_t *dst) {
-    const uint32_t sof = PVR_GET(PVR_RENDER_ADDR) & 0x007fffffu;
-    const pvr_ptr_t fb = (pvr_ptr_t)(uintptr_t)(0x05000000u | sof);
+    const uint32_t sof = PVR_GET(PVR_RENDER_ADDR) & VRAM_OFF_MASK;
+    const pvr_ptr_t fb = (pvr_ptr_t)(uintptr_t)(VRAM_AREA32_BASE | sof);
     uint32_t x;
     uint32_t y;
 
@@ -154,6 +181,7 @@ static int read_fb_tile32(uint32_t *dst) {
     return 0;
 }
 
+/* Fill the two bump textures and two index textures with ramps and upload them. */
 static void init_inputs(void) {
     uint32_t i;
     uint32_t x;
@@ -174,6 +202,7 @@ static void init_inputs(void) {
     pvr_txr_load_ex(idx1_ram, vram_idx1, TILE_W, TILE_H, PVR_TXRLOAD_8BPP);
 }
 
+/* T6: draw four colour bars into a 32-bit framebuffer in both packing modes. */
 static void run_t6_fb32_order(void) {
     pvr_poly_hdr_t h_op;
 
@@ -182,10 +211,10 @@ static void run_t6_fb32_order(void) {
     PVR_SET(PVR_FB_CFG_2, CFG2_XRGB8888);
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    send_quad_col(&h_op,  0.0f, 0.0f,  8.0f, 8.0f, 1.0f, 0xaaff0000u, 0u);
-    send_quad_col(&h_op,  8.0f, 0.0f, 16.0f, 8.0f, 1.0f, 0x5500ff00u, 0u);
-    send_quad_col(&h_op, 16.0f, 0.0f, 24.0f, 8.0f, 1.0f, 0x110000ffu, 0u);
-    send_quad_col(&h_op, 24.0f, 0.0f, 32.0f, 8.0f, 1.0f, 0x80123456u, 0u);
+    send_quad_col(&h_op,  0.0f, 0.0f,  8.0f, 8.0f, 1.0f, T6_COL_RED, 0u);
+    send_quad_col(&h_op,  8.0f, 0.0f, 16.0f, 8.0f, 1.0f, T6_COL_GREEN, 0u);
+    send_quad_col(&h_op, 16.0f, 0.0f, 24.0f, 8.0f, 1.0f, T6_COL_BLUE, 0u);
+    send_quad_col(&h_op, 24.0f, 0.0f, 32.0f, 8.0f, 1.0f, T6_COL_MIXED, 0u);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -199,10 +228,10 @@ static void run_t6_fb32_order(void) {
     PVR_SET(PVR_FB_CFG_2, CFG2_ARGB8888);
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    send_quad_col(&h_op,  0.0f, 0.0f,  8.0f, 8.0f, 1.0f, 0xaaff0000u, 0u);
-    send_quad_col(&h_op,  8.0f, 0.0f, 16.0f, 8.0f, 1.0f, 0x5500ff00u, 0u);
-    send_quad_col(&h_op, 16.0f, 0.0f, 24.0f, 8.0f, 1.0f, 0x110000ffu, 0u);
-    send_quad_col(&h_op, 24.0f, 0.0f, 32.0f, 8.0f, 1.0f, 0x80123456u, 0u);
+    send_quad_col(&h_op,  0.0f, 0.0f,  8.0f, 8.0f, 1.0f, T6_COL_RED, 0u);
+    send_quad_col(&h_op,  8.0f, 0.0f, 16.0f, 8.0f, 1.0f, T6_COL_GREEN, 0u);
+    send_quad_col(&h_op, 16.0f, 0.0f, 24.0f, 8.0f, 1.0f, T6_COL_BLUE, 0u);
+    send_quad_col(&h_op, 24.0f, 0.0f, 32.0f, 8.0f, 1.0f, T6_COL_MIXED, 0u);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -216,17 +245,21 @@ static void run_t6_fb32_order(void) {
     PVR_SET(PVR_FB_CFG_2, fb_cfg2_saved);
 }
 
+/* Print the low byte of nine pixels spread across the 0..255 input ramp. */
 static void print_9_samples(const char *tag, const uint32_t *px) {
-    static const uint32_t idx[9] = { 0u, 32u, 64u, 96u, 128u, 160u, 192u, 224u, 255u };
+    static const uint32_t idx[SAMPLE_COUNT] = {
+        0u, 32u, 64u, 96u, 128u, 160u, 192u, 224u, 255u
+    };
     uint32_t k;
 
     printf("%s", tag);
-    for (k = 0u; k < 9u; k++) {
+    for (k = 0u; k < SAMPLE_COUNT; k++) {
         printf(" %lu:%lu", (unsigned long)idx[k], (unsigned long)(px[idx[k]] & 255u));
     }
     printf("\n");
 }
 
+/* T7: read the chip's sine and cosine from a bump map, then bump-map a render target. */
 static void run_t7_bump_and_rts(void) {
     pvr_poly_hdr_t h_bs;
     pvr_poly_hdr_t h_br;
@@ -245,7 +278,7 @@ static void run_t7_bump_and_rts(void) {
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
     send_quad_col(&h_bs, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                  COL_BLACK, 0x00ff0000u);
+                  COL_BLACK, BUMP_K_SIN);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -255,7 +288,7 @@ static void run_t7_bump_and_rts(void) {
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
     send_quad_col(&h_br, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                  COL_BLACK, 0x80007f00u);
+                  COL_BLACK, BUMP_K_COS);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -287,7 +320,7 @@ static void run_t7_bump_and_rts(void) {
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
     send_quad_col(&h_rtt_bump, 0.0f, 0.0f, (float)TILE_W, (float)TILE_H, 1.0f,
-                  COL_BLACK, 0x80007f40u);
+                  COL_BLACK, BUMP_K_COS_Q64);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -300,6 +333,7 @@ static void run_t7_bump_and_rts(void) {
            (unsigned long)(tile32[31] & 255u));
 }
 
+/* Compare the low byte of every pixel with its reference and print the error count. */
 static void check_8bit(const char *tag, const uint32_t *got, const uint32_t *want) {
     uint32_t i;
     uint32_t err = 0u;
@@ -324,6 +358,7 @@ static void check_8bit(const char *tag, const uint32_t *got, const uint32_t *wan
     printf("%s: err=%lu max_d=%lu\n", tag, (unsigned long)err, (unsigned long)max_d);
 }
 
+/* T8: saturating subtract, soft exclusive-or and square, each built from blend modes. */
 static void run_t8_blend_alu(void) {
     pvr_poly_hdr_t h_a;
     pvr_poly_hdr_t h_inv;
@@ -405,6 +440,7 @@ static void run_t8_blend_alu(void) {
     check_8bit("T8c SQUARE8", tile32, ref32);
 }
 
+/* Depth at the four corners of layer k: eight tilted planes that cross each other. */
 static void layer_z_corners(uint32_t k, float *z00, float *z10, float *z01, float *z11) {
     const float base = 0.5f;
     const float dx = ((float)k - 3.5f) * 0.12f;
@@ -417,6 +453,7 @@ static void layer_z_corners(uint32_t k, float *z00, float *z10, float *z01, floa
     *z11 = base + q + dx + dy;
 }
 
+/* T9: draw eight crossing planes and check the depth test keeps the nearest at each pixel. */
 static void run_t9_depth_argmax(void) {
     pvr_poly_hdr_t h_op;
     uint32_t k;
@@ -429,7 +466,10 @@ static void run_t9_depth_argmax(void) {
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
     for (k = 0u; k < ARGMAX_LAYERS; k++) {
-        float z00, z10, z01, z11;
+        float z00;
+        float z10;
+        float z01;
+        float z11;
         const uint32_t tag = (255u << 24) | ((k * 32u + 16u) << 16);
 
         layer_z_corners(k, &z00, &z10, &z01, &z11);
@@ -450,8 +490,13 @@ static void run_t9_depth_argmax(void) {
             uint32_t want_r;
 
             for (k = 0u; k < ARGMAX_LAYERS; k++) {
-                float z00, z10, z01, z11;
-                float z0, z1, z;
+                float z00;
+                float z10;
+                float z01;
+                float z11;
+                float z0;
+                float z1;
+                float z;
 
                 layer_z_corners(k, &z00, &z10, &z01, &z11);
                 z0 = z00 + (z10 - z00) * fx;
@@ -478,6 +523,7 @@ static void run_t9_depth_argmax(void) {
            (unsigned long)(TILE_PX - err), (unsigned long)TILE_PX, (unsigned long)err);
 }
 
+/* T10: load a squared curve into the fog table and read it back across a depth ramp. */
 static void run_t10_fog_lut(void) {
     pvr_poly_hdr_t h_fog;
     uint32_t i;
@@ -513,6 +559,7 @@ static void run_t10_fog_lut(void) {
            (unsigned long)(tile32[31] & 255u));
 }
 
+/* Run the five tests in 32-bit video mode, then shut the PVR down and return. */
 int main(void) {
     pvr_init_params_t params = {
         { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_0 },

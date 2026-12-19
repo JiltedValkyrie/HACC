@@ -18,7 +18,11 @@
 #include "../core/types.h"
 #include "../core/sq.h"
 
-/* Pack Holly bump parameters: K1 + K2*sin(S) + K3*cos(S)*cos(R - Q). */
+/*
+ * Pack the four bump parameters into the offset colour of a bump-mapped polygon. For a
+ * texel with elevation S and azimuth R the chip outputs
+ * K1 + K2 * sin(S) + K3 * cos(S) * cos(R - Q), where Q (q_dir) is the light direction.
+ */
 static inline uint32_t hacc_bump_pack_oargb(uint8_t k1,
                                             uint8_t k2,
                                             uint8_t k3,
@@ -26,15 +30,18 @@ static inline uint32_t hacc_bump_pack_oargb(uint8_t k1,
     return ((uint32_t)k1 << 24) | ((uint32_t)k2 << 16) | ((uint32_t)k3 << 8) | (uint32_t)q_dir;
 }
 
-/* Pack one 16-bit bump texel (S elevation upper byte, R azimuth lower byte). */
+/* Pack one 16-bit bump texel: elevation S in the upper byte, azimuth R in the lower byte. */
 static inline uint16_t hacc_bump_pack_texel(uint8_t elev_s, uint8_t azim_r) {
-    return ((uint16_t)elev_s << 8) | (uint16_t)azim_r;
+    return (uint16_t)(((uint32_t)elev_s << 8) | (uint32_t)azim_r);
 }
 
 #ifdef _arch_dreamcast
 #include <kos.h>
 
-/* Enforces PVR_FILTER_NONE: non-twiddled bump with bilinear hangs Holly 2.42. */
+/*
+ * Compile a header for the non-twiddled bump texture bump_tex (tw x th). Filtering is always
+ * off: a non-twiddled bump texture with bilinear filtering hangs Holly 2.42.
+ */
 static inline void hacc_bump_compile_hdr(pvr_poly_hdr_t *hdr,
                                          pvr_list_t list,
                                          int tw,
@@ -55,6 +62,10 @@ static inline void hacc_bump_compile_hdr(pvr_poly_hdr_t *hdr,
     pvr_poly_compile(hdr, &cxt);
 }
 
+/*
+ * Draw one bump-mapped layer of w x h pixels at depth z. k123q comes from
+ * hacc_bump_pack_oargb.
+ */
 static inline void hacc_bump_emit_rect(const pvr_poly_hdr_t *hdr,
                                        float w,
                                        float h,

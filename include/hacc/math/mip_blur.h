@@ -16,7 +16,17 @@
 
 #include <stdint.h>
 
-/* 2x2 box-filter downsample one RGB565 image level from (side x side) to (side/2 x side/2). */
+/* Bits of each coordinate that the twiddled index interleaves: enough for 1024 x 1024. */
+#define HACC_MIP_TWIDDLE_BITS    10u
+
+/* Texels the chip skips before the 1x1 level at the start of a 16-bit mipmap chain. */
+#define HACC_MIP_CHAIN_PAD_TEXELS 3u
+
+/*
+ * Halve one square RGB565 image: each output pixel is the rounded average of a 2x2 block.
+ * src holds src_side x src_side pixels in row order, dst receives (src_side / 2) squared.
+ * src_side must be even.
+ */
 static inline void hacc_mip_downsample_box_565(const uint16_t *src,
                                                uint16_t *dst,
                                                uint32_t src_side) {
@@ -42,19 +52,22 @@ static inline void hacc_mip_downsample_box_565(const uint16_t *src,
     }
 }
 
-/* Twiddle coordinate helper (interleaves bits of x and y for PVR twiddled textures). */
+/*
+ * Index of pixel (x, y) in a twiddled texture, which stores pixels with the bits of x and y
+ * interleaved. x and y must be below 1024.
+ */
 static inline uint32_t hacc_mip_twiddle_idx(uint32_t x, uint32_t y) {
     uint32_t idx = 0u;
     uint32_t b;
 
-    for (b = 0u; b < 10u; b++) {
+    for (b = 0u; b < HACC_MIP_TWIDDLE_BITS; b++) {
         idx |= ((y >> b) & 1u) << (b * 2u);
         idx |= ((x >> b) & 1u) << (b * 2u + 1u);
     }
     return idx;
 }
 
-/* Write a non-twiddled RGB565 level into a twiddled destination buffer. */
+/* Copy a side x side RGB565 image from row order (src) into twiddled order (dst_twid). */
 static inline void hacc_mip_store_twiddled_565(const uint16_t *src,
                                                uint16_t *dst_twid,
                                                uint32_t side) {
@@ -72,11 +85,12 @@ static inline void hacc_mip_store_twiddled_565(const uint16_t *src,
 #include <kos.h>
 
 /*
- * PVR mipmap level offsets in 16-bit texels from base pointer for RGB565 twiddled mipmap:
- * Level 1x1 (+3 texels pad in hardware), 2x2, 4x4, 8x8, 16x16, 32x32, 64x64.
+ * Where one level starts inside a twiddled RGB565 mipmap texture, in 16-bit texels from the
+ * texture pointer. The chain is stored smallest level first: padding, then 1x1, 2x2, 4x4 and
+ * so on. level_side is the side of the wanted level and must be a power of two.
  */
 static inline uint32_t hacc_mip_level_offset_texels(uint32_t level_side) {
-    uint32_t off = 3u;
+    uint32_t off = HACC_MIP_CHAIN_PAD_TEXELS;
     uint32_t s = 1u;
 
     while (s < level_side) {
@@ -86,6 +100,10 @@ static inline uint32_t hacc_mip_level_offset_texels(uint32_t level_side) {
     return off;
 }
 
+/*
+ * Compile a header that draws the twiddled RGB565 mipmap texture mip_tex (tw x th) with
+ * bilinear filtering. bias pushes sampling towards smaller levels, which blurs the picture.
+ */
 static inline void hacc_mip_compile_hdr(pvr_poly_hdr_t *hdr,
                                         pvr_list_t list,
                                         int tw,

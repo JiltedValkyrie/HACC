@@ -2,7 +2,7 @@
  * HACC Effect (Material Function): 3-Octave 5-Tap Gaussian Cinema Bloom.
  * Composed cleanly from hacc/math/blend_alu.h and hacc/math/sample.h.
  *
- * File: include/hacc/effects/bloom_wide.h
+ * File: include/hacc/effects/post/bloom_wide.h
  * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
  * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
  *
@@ -15,10 +15,23 @@
 #ifndef HACC_EFFECTS_BLOOM_WIDE_H
 #define HACC_EFFECTS_BLOOM_WIDE_H
 
-#include "../math/blend_alu.h"
-#include "../math/sample.h"
+#include <stdint.h>
+#include "../../math/blend_alu.h"
+#include "../../math/sample.h"
 
 #ifdef _arch_dreamcast
+/* Distance of the four corner taps of a blur from the centre tap, in source texels. */
+#define HACC_BLOOM_TAP_OFFSET_TEXELS  0.75f
+
+/* Depth step between the layers of the bright-pass: the subtract takes three layers. */
+#define HACC_BLOOM_SUB_LAYERS         3.0f
+
+/*
+ * State of the bloom. Four small render textures hold the bright parts of the scene at
+ * falling sizes (hi, mid, lo, ultra) and a fifth (comb) holds their sum. For each, umax
+ * and vmax are the texture coordinates of the far corner of the picture, and du and dv
+ * are the blur tap offsets.
+ */
 typedef struct hacc_bloom_wide {
     hacc_alu_t     alu;
     hacc_sampler_t samp_hi;
@@ -44,6 +57,7 @@ typedef struct hacc_bloom_wide {
     float          lo_dv;
 } hacc_bloom_wide_t;
 
+/* Build the header that adds the summed bloom texture over the finished scene. */
 static inline void hacc_bloom_wide_compile_comp_(pvr_poly_hdr_t *hdr,
                                                  pvr_ptr_t tex,
                                                  int tw,
@@ -62,6 +76,11 @@ static inline void hacc_bloom_wide_compile_comp_(pvr_poly_hdr_t *hdr,
     pvr_poly_compile(hdr, &cxt);
 }
 
+/*
+ * Set the bloom up. Each of the five textures is RGB565 and non-twiddled. For each one,
+ * w and h are the size of the picture rendered into it and tw and th the size of the
+ * texture itself. Call at load time.
+ */
 static inline void hacc_bloom_wide_init(hacc_bloom_wide_t *fx,
                                         pvr_ptr_t tex_hi,
                                         int hi_w,
@@ -113,15 +132,19 @@ static inline void hacc_bloom_wide_init(hacc_bloom_wide_t *fx,
     fx->comb_umax = (float)comb_w / (float)comb_tw;
     fx->comb_vmax = (float)comb_h / (float)comb_th;
 
-    fx->hi_du = 0.75f / (float)hi_tw;
-    fx->hi_dv = 0.75f / (float)hi_th;
-    fx->mid_du = 0.75f / (float)mid_tw;
-    fx->mid_dv = 0.75f / (float)mid_th;
-    fx->lo_du = 0.75f / (float)lo_tw;
-    fx->lo_dv = 0.75f / (float)lo_th;
+    fx->hi_du = HACC_BLOOM_TAP_OFFSET_TEXELS / (float)hi_tw;
+    fx->hi_dv = HACC_BLOOM_TAP_OFFSET_TEXELS / (float)hi_th;
+    fx->mid_du = HACC_BLOOM_TAP_OFFSET_TEXELS / (float)mid_tw;
+    fx->mid_dv = HACC_BLOOM_TAP_OFFSET_TEXELS / (float)mid_th;
+    fx->lo_du = HACC_BLOOM_TAP_OFFSET_TEXELS / (float)lo_tw;
+    fx->lo_dv = HACC_BLOOM_TAP_OFFSET_TEXELS / (float)lo_th;
 }
 
-/* Soft-knee bright-pass extract in hi RTT: R0 = clamp((R0 - thr) * 2^gain_shifts). */
+/*
+ * Keep only the bright parts of the picture already drawn in the hi texture:
+ * R0 = clamp((R0 - thr) * 2^gain_shifts). thr is an ARGB level. Call inside an open
+ * translucent list; the layers start at depth z0.
+ */
 static inline void hacc_bloom_wide_extract(const hacc_bloom_wide_t *fx,
                                            float w,
                                            float h,
@@ -132,11 +155,15 @@ static inline void hacc_bloom_wide_extract(const hacc_bloom_wide_t *fx,
 
     hacc_math_sub_col_r0(&fx->alu, w, h, z0, thr);
     for (i = 0u; i < gain_shifts; i++) {
-        hacc_math_shl1_r0(&fx->alu, w, h, z0 + 3.0f + (float)i);
+        hacc_math_shl1_r0(&fx->alu, w, h, z0 + HACC_BLOOM_SUB_LAYERS + (float)i);
     }
 }
 
-/* 5-tap circular Gaussian downsample/blur into R0 (center OP + 4 diagonal TR). */
+/*
+ * Shrink and blur a texture into the current render target with five taps: one in the
+ * centre, drawn opaque, and four on the diagonals, added on top. w_center and w_corner
+ * are the ARGB weights of the taps. Opens and closes both lists itself.
+ */
 static inline void hacc_bloom_wide_blur5_(const hacc_sampler_t *s,
                                           float dst_w,
                                           float dst_h,
@@ -171,6 +198,7 @@ static inline void hacc_bloom_wide_blur5_(const hacc_sampler_t *s,
     pvr_list_finish();
 }
 
+/* Blur the hi texture into the mid target, which is mid_w by mid_h. */
 static inline void hacc_bloom_wide_blur1(const hacc_bloom_wide_t *fx,
                                          float mid_w,
                                          float mid_h,
@@ -181,6 +209,7 @@ static inline void hacc_bloom_wide_blur1(const hacc_bloom_wide_t *fx,
                            fx->hi_du, fx->hi_dv, w_center, w_corner);
 }
 
+/* Blur the mid texture into the lo target, which is lo_w by lo_h. */
 static inline void hacc_bloom_wide_blur2(const hacc_bloom_wide_t *fx,
                                          float lo_w,
                                          float lo_h,
@@ -191,6 +220,7 @@ static inline void hacc_bloom_wide_blur2(const hacc_bloom_wide_t *fx,
                            fx->mid_du, fx->mid_dv, w_center, w_corner);
 }
 
+/* Blur the lo texture into the ultra target, which is ultra_w by ultra_h. */
 static inline void hacc_bloom_wide_blur3(const hacc_bloom_wide_t *fx,
                                          float ultra_w,
                                          float ultra_h,
@@ -201,7 +231,10 @@ static inline void hacc_bloom_wide_blur3(const hacc_bloom_wide_t *fx,
                            fx->lo_du, fx->lo_dv, w_center, w_corner);
 }
 
-/* Sum mid + lo + ultra blur octaves cleanly into tex_comb (48x32). */
+/*
+ * Add the mid, lo and ultra blurs into the comb target, which is comb_w by comb_h.
+ * w_mid, w_lo and w_ultra are their ARGB weights. Opens and closes both lists itself.
+ */
 static inline void hacc_bloom_wide_combine(const hacc_bloom_wide_t *fx,
                                            float comb_w,
                                            float comb_h,
@@ -221,7 +254,11 @@ static inline void hacc_bloom_wide_combine(const hacc_bloom_wide_t *fx,
     pvr_list_finish();
 }
 
-/* Single fullscreen additive composite over native 640x480 scene (zero box seams). */
+/*
+ * Add the summed bloom over the finished scene as one screen_w by screen_h rectangle at
+ * depth z. tint_top and tint_bot colour the top and the bottom edge. Call inside an open
+ * translucent list.
+ */
 static inline void hacc_bloom_wide_composite(const hacc_bloom_wide_t *fx,
                                              float screen_w,
                                              float screen_h,

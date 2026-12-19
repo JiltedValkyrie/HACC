@@ -18,6 +18,18 @@
 
 #include <stdint.h>
 
+/* Chroma value that means zero in an offset-128 YUV byte. */
+#define HACC_YUV_CHROMA_ZERO 128
+
+/* The decode matrix in 10-bit fixed point: each coefficient is its value times 1024. */
+#define HACC_YUV_FIX_SHIFT 10
+#define HACC_YUV_FIX_ONE   1024
+#define HACC_YUV_FIX_HALF  512
+#define HACC_YUV_R_FROM_V  1404
+#define HACC_YUV_G_FROM_V  715
+#define HACC_YUV_G_FROM_U  344
+#define HACC_YUV_B_FROM_U  1774
+
 static inline uint8_t hacc_yuv_clamp_u8_(int32_t v) {
     if (v < 0) {
         return 0u;
@@ -28,18 +40,24 @@ static inline uint8_t hacc_yuv_clamp_u8_(int32_t v) {
     return (uint8_t)v;
 }
 
-/* Pack 2 pixels into a 32-bit Holly YUV422 word using offset-128 chroma bytes. */
+/*
+ * Pack two neighbouring pixels into one 32-bit YUV422 word. y0 and y1 are their brightness;
+ * u_s and v_s are the signed chroma they share, stored as offset-128 bytes.
+ */
 static inline uint32_t hacc_yuv_pack_pair_s8(uint8_t y0,
                                              uint8_t y1,
                                              int8_t u_s,
                                              int8_t v_s) {
-    const uint32_t u_b = (uint32_t)(uint8_t)((int32_t)u_s + 128);
-    const uint32_t v_b = (uint32_t)(uint8_t)((int32_t)v_s + 128);
+    const uint32_t u_b = (uint32_t)(uint8_t)((int32_t)u_s + HACC_YUV_CHROMA_ZERO);
+    const uint32_t v_b = (uint32_t)(uint8_t)((int32_t)v_s + HACC_YUV_CHROMA_ZERO);
 
     return u_b | ((uint32_t)y0 << 8) | (v_b << 16) | ((uint32_t)y1 << 24);
 }
 
-/* Pack 2 pixels with raw two's complement signed bytes for direct PVR_TXRFMT_YUV422 check. */
+/*
+ * Pack two neighbouring pixels like hacc_yuv_pack_pair_s8, but store the chroma as raw
+ * two's complement bytes with no offset.
+ */
 static inline uint32_t hacc_yuv_pack_pair_raw(uint8_t y0,
                                               uint8_t y1,
                                               int8_t u_s,
@@ -48,19 +66,23 @@ static inline uint32_t hacc_yuv_pack_pair_raw(uint8_t y0,
            ((uint32_t)(uint8_t)v_s << 16) | ((uint32_t)y1 << 24);
 }
 
-/* Portable exact Holly YUV->RGB signed matrix reference without <math.h>. */
+/*
+ * CPU reference for the chip's YUV to RGB decode, in integer fixed point. y is 0..255, u_s
+ * and v_s are signed chroma, and each result is rounded and clamped to 0..255.
+ */
 static inline void hacc_yuv_ref_rgb(uint8_t y,
                                     int8_t u_s,
                                     int8_t v_s,
                                     uint8_t *r_out,
                                     uint8_t *g_out,
                                     uint8_t *b_out) {
-    const int32_t yi = (int32_t)y * 1024;
+    const int32_t yi = (int32_t)y * HACC_YUV_FIX_ONE;
     const int32_t u = (int32_t)u_s;
     const int32_t v = (int32_t)v_s;
-    const int32_t r = (yi + 1404 * v + 512) >> 10;
-    const int32_t g = (yi - 715 * v - 344 * u + 512) >> 10;
-    const int32_t b = (yi + 1774 * u + 512) >> 10;
+    const int32_t r = (yi + HACC_YUV_R_FROM_V * v + HACC_YUV_FIX_HALF) >> HACC_YUV_FIX_SHIFT;
+    const int32_t g = (yi - HACC_YUV_G_FROM_V * v - HACC_YUV_G_FROM_U * u +
+                       HACC_YUV_FIX_HALF) >> HACC_YUV_FIX_SHIFT;
+    const int32_t b = (yi + HACC_YUV_B_FROM_U * u + HACC_YUV_FIX_HALF) >> HACC_YUV_FIX_SHIFT;
 
     *r_out = hacc_yuv_clamp_u8_(r);
     *g_out = hacc_yuv_clamp_u8_(g);
@@ -70,6 +92,7 @@ static inline void hacc_yuv_ref_rgb(uint8_t y,
 #ifdef _arch_dreamcast
 #include <kos.h>
 
+/* Compile a header for the non-twiddled YUV422 texture yuv_tex (tw x th), unfiltered. */
 static inline void hacc_yuv_compile_hdr(pvr_poly_hdr_t *hdr,
                                         pvr_list_t list,
                                         int tw,

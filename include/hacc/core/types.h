@@ -16,10 +16,19 @@
 
 #include <stdint.h>
 
+/* Opaque ARGB colours. */
 #define HACC_COL_WHITE       0xffffffffu
 #define HACC_COL_BLACK       0xff000000u
 #define HACC_COL_HALF        0xff808080u
 
+/*
+ * Extra rows every render-to-texture target needs below its last row. The chip writes past
+ * the requested height (erratum PVR-021), so the target is allocated and rendered this much
+ * taller.
+ */
+#define HACC_PVR021_GUARD_ROWS 2u
+
+/* One bit for each Holly register or lane a node uses. */
 enum hacc_reg_mask {
     HACC_REG_R0    = 0x01u,
     HACC_REG_R1    = 0x02u,
@@ -31,6 +40,7 @@ enum hacc_reg_mask {
     HACC_REG_MOD   = 0x80u
 };
 
+/* Value type carried by a node pin. */
 enum hacc_pin_type {
     HACC_PIN_FLOAT = 0,
     HACC_PIN_VEC2,
@@ -40,6 +50,7 @@ enum hacc_pin_type {
     HACC_PIN_BOOL
 };
 
+/* Screen rectangle from (x0, y0) to (x1, y1) at depth z. */
 typedef struct hacc_rect {
     float x0;
     float y0;
@@ -48,6 +59,7 @@ typedef struct hacc_rect {
     float z;
 } hacc_rect_t;
 
+/* Texture coordinates of the top-left (u0, v0) and bottom-right (u1, v1) corners. */
 typedef struct hacc_uv {
     float u0;
     float v0;

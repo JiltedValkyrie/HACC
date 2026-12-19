@@ -2,7 +2,7 @@
  * HACC Effect (Material Function): Anime Cel-Ink Outline + Bright-Pass Aura Glow.
  * Composed cleanly from hacc/math/blend_alu.h and hacc/math/sample.h.
  *
- * File: include/hacc/effects/cel_ink.h
+ * File: include/hacc/effects/post/cel_ink.h
  * Copyright (c) 2026 Jilted Valkyrie. License: See LICENSE (NOT MIT).
  * Wiki (setup, screenshots, docs, settings, benchmarks): wiki/README.md
  *
@@ -15,15 +15,21 @@
 #ifndef HACC_EFFECTS_CEL_INK_H
 #define HACC_EFFECTS_CEL_INK_H
 
-#include "../math/blend_alu.h"
-#include "../math/sample.h"
+#include <stdint.h>
+#include "../../math/blend_alu.h"
+#include "../../math/sample.h"
 
 #ifdef _arch_dreamcast
+/* State of the ink-outline pass: the blend headers and a sampler on the scene texture. */
 typedef struct hacc_fx_cel_ink {
     hacc_alu_t     alu;
     hacc_sampler_t samp;
 } hacc_fx_cel_ink_t;
 
+/*
+ * Set the pass up on scene_tex, an RGB565 non-twiddled texture of tex_w by tex_h that
+ * holds the rendered scene. Call at load time.
+ */
 static inline void hacc_fx_cel_ink_init(hacc_fx_cel_ink_t *fx,
                                         pvr_ptr_t scene_tex,
                                         int tex_w,
@@ -35,6 +41,16 @@ static inline void hacc_fx_cel_ink_init(hacc_fx_cel_ink_t *fx,
                       PVR_FILTER_BILINEAR, PVR_UVCLAMP_UV);
 }
 
+/*
+ * Draw the scene with dark ink lines on its edges and a glow on its bright parts, as a
+ * w by h rectangle. Call inside an open scene; it opens and closes the opaque and the
+ * translucent list itself.
+ *   u_max, v_max  texture coordinates of the far corner of the scene picture
+ *   du, dv        offset of the blurred copy; a larger offset gives thicker lines
+ *   bloom_thr     ARGB level that a pixel must pass to glow
+ *   impact_invert true draws the frame in negative, for a hit flash
+ * The depth values order the blend layers, each drawn on top of the last.
+ */
 static inline void hacc_fx_cel_ink_emit(const hacc_fx_cel_ink_t *fx,
                                         float w,
                                         float h,
@@ -43,7 +59,7 @@ static inline void hacc_fx_cel_ink_emit(const hacc_fx_cel_ink_t *fx,
                                         float du,
                                         float dv,
                                         uint32_t bloom_thr,
-                                        int impact_invert) {
+                                        bool impact_invert) {
     pvr_list_begin(PVR_LIST_OP_POLY);
     hacc_math_sample_op(&fx->samp, w, h, 0.0f, 0.0f, u_max, v_max, impact_invert);
     pvr_list_finish();

@@ -18,16 +18,18 @@
 #include "sh4der_pvrx.h"
 #include "sh4der_tilecut.h"
 #include "sh4der_sqsend.h"
+#include "sh4der_dense.h"
 #ifdef HACC_NETSHOT_PREFIX
 #include "sh4der_netload.h"
 #endif
 #include "hacc/core/sq.h"
 #include "hacc/core/pass.h"
-#include "hacc/effects/vol_cloud.h"
-#include "hacc/effects/cel_ink.h"
+#include "hacc/effects/volume/vol_cloud.h"
+#include "hacc/effects/post/cel_ink.h"
 #include "hacc/ui/perf_hud.h"
 #include <sh4zam/shz_sh4zam.h>
 #include <arch/timer.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -74,16 +76,70 @@
 #define OPB_OVERFLOW        3
 
 #define CAL_FRAMES          16u
+#define CAL_STILL_FRAME     138u
+#define CAL_SIM_FIRST_FRAME 340u
 #define TOTAL_FRAMES        1200u
 #define FULL_WAIT_FRAMES    3u
-#define MAX_OP_TRIS         768u
-#define MAX_TR_TRIS         384u
+#define FRAME_DT            (1.0f / 60.0f)
+#define FPS_X10_AT_60       600u
+#define US_PER_MS           1000u
+
+/* The fight runs in five acts. Each constant is the first frame after its act. */
+#define ACT_COUNT           5u
+#define ACT1_END_FRAME      210u
+#define ACT2_END_FRAME      510u
+#define ACT3_END_FRAME      720u
+#define ACT4_END_FRAME      930u
+
+/* Act 1: the frame the two fists meet, and the frames its flash effects cover. */
+#define CLASH_FRAME         135u
+#define CLASH_BLOOM_FIRST   134u
+#define CLASH_BLOOM_END     145u
+#define CLASH_INVERT_FRAME  136u
+
+/* Act 4: the frame the punch lands, the last inverted frame, and the end of camera shake. */
+#define PUNCH_FRAME         771u
+#define PUNCH_INVERT_LAST   772u
+#define PUNCH_SHAKE_END     795u
+
+#define BOX_CORNERS         8u
+#define HAIR_SPIKES         5u
+#define AURA_FLAMES         6u
+#define RING_SEGMENTS       12u
+#define CLOUD_BANKS         6u
+
+/* Which pass a cloud quad is drawn in: the flat sea below, or the banks in front. */
+#define CLOUD_LAYER_SEA     0u
+#define CLOUD_LAYER_FG      1u
+
+/*
+ * Most primitives one frame can queue. A primitive is one triangle or one quad. A frame
+ * queues about 184 opaque ones (two fighters) and at most about 130 translucent ones.
+ */
+#define MAX_OP_PRIMS        384u
+#define MAX_TR_PRIMS        256u
 #define MAX_CLOUD_QUADS     36u
 #define NUM_SPARKS          48u
 #define NUM_SPEED_LINES     24u
 
 #define DEMO_TAU            6.28318530f
 #define DEMO_PI             3.14159265f
+
+/* Angle between neighbours in each ring of flames, ring segments and speed lines. */
+#define AURA_STEP           (DEMO_TAU / (float)AURA_FLAMES)
+#define RING_STEP           (DEMO_TAU / (float)RING_SEGMENTS)
+#define SPEED_LINE_STEP     (DEMO_TAU / (float)NUM_SPEED_LINES)
+
+/* Reciprocals of the act lengths in frames, so the frame loop multiplies and never divides. */
+#define ACT1_INV_FRAMES     (1.0f / (float)ACT1_END_FRAME)
+#define ACT3_INV_FRAMES     (1.0f / (float)(ACT3_END_FRAME - ACT2_END_FRAME))
+#define ACT5_INV_FRAMES     (1.0f / (float)(TOTAL_FRAMES - ACT4_END_FRAME))
+
+/* A world point closer to the camera than this is not drawn. */
+#define NEAR_Z              0.35f
+
+/* Depth value (1/w) of the speed lines, which puts them in front of the whole scene. */
+#define SPEED_LINE_IW       25.0f
 
 #define COL_WHITE           0xffffffffu
 #define COL_BLACK           0xff000000u
@@ -99,13 +155,30 @@
 #define COL_HUD_TEXT        0xffffffffu
 #define COL_HUD_ACT         0xff90f4ffu
 
-typedef struct {
-    float    x[3];
-    float    y[3];
-    float    iw[3];
-    uint32_t col[3];
-} tri2d_t;
+/* Corners of the largest primitive, a quad. */
+#define PRIM_MAX_VERTS      4u
 
+/*
+ * One projected primitive in one flat colour: a triangle (count 3) or a quad stored in
+ * strip order (count 4). Each corner has screen x and y and 1/w for depth.
+ */
+typedef struct {
+    float    x[PRIM_MAX_VERTS];
+    float    y[PRIM_MAX_VERTS];
+    float    iw[PRIM_MAX_VERTS];
+    uint32_t col;
+    uint32_t count;
+} prim2d_t;
+
+/* A world point after projection. ok is false when the point is too near to draw. */
+typedef struct {
+    float x;
+    float y;
+    float iw;
+    bool  ok;
+} proj_pt_t;
+
+/* One projected cloud quad. depth_cmp is CLOUD_LAYER_SEA or CLOUD_LAYER_FG. */
 typedef struct {
     float    x[4];
     float    y[4];
@@ -116,6 +189,7 @@ typedef struct {
     uint8_t  depth_cmp;
 } cloud_quad2d_t;
 
+/* Everything one frame draws, built by the CPU while the chip renders the frame before. */
 typedef struct {
     uint32_t       act;
     float          wind_u;
@@ -123,17 +197,18 @@ typedef struct {
     float          sun_du;
     float          sun_dv;
     uint32_t       bloom_thr;
-    int            impact_invert;
+    bool           impact_invert;
     uint32_t       sky_top;
     uint32_t       sky_bot;
     uint32_t       op_count;
     uint32_t       tr_count;
     uint32_t       cloud_count;
-    tri2d_t        op_tris[MAX_OP_TRIS];
-    tri2d_t        tr_tris[MAX_TR_TRIS];
+    prim2d_t       op_prims[MAX_OP_PRIMS];
+    prim2d_t       tr_prims[MAX_TR_PRIMS];
     cloud_quad2d_t clouds[MAX_CLOUD_QUADS];
 } frame_buf_t;
 
+/* Camera position, its three axes, and the focal length in pixels. */
 typedef struct {
     shz_vec3_t pos;
     shz_vec3_t right;
@@ -142,6 +217,7 @@ typedef struct {
     float      focal;
 } cam_basis_t;
 
+/* Pose of one fighter: where the torso is and how far each limb is extended. */
 typedef struct {
     shz_vec3_t pos;
     float      facing;
@@ -151,7 +227,7 @@ typedef struct {
     float      punch_l;
     float      kick_r;
     float      aura_amp;
-    int        is_hero;
+    bool       is_hero;
 } fighter_pose_t;
 
 static uint16_t noise_ram[NOISE_SIDE * NOISE_SIDE] __attribute__((aligned(32)));
@@ -175,14 +251,9 @@ static pvr_poly_hdr_t hdr_cloud_fg;
 static pvr_poly_hdr_t hdr_present_op;
 static pvr_poly_hdr_t hdr_hud_op;
 
+/* Turn a 0..1 value into 0..255, clamped at both ends. */
 static uint32_t clamp_u8(float v) {
-    if (v <= 0.0f) {
-        return 0u;
-    }
-    if (v >= 1.0f) {
-        return 255u;
-    }
-    return (uint32_t)(v * 255.0f);
+    return (uint32_t)(shz_saturatef(v) * 255.0f);
 }
 
 static uint32_t pack_argb(float a, float r, float g, float b) {
@@ -194,6 +265,7 @@ static uint32_t pack_argb(float a, float r, float g, float b) {
     return (ai << 24) | (ri << 16) | (gi << 8) | bi;
 }
 
+/* Multiply the red, green and blue of a packed colour by gain. Alpha becomes 255. */
 static uint32_t scale_rgb(uint32_t base, float gain) {
     const float r = (float)((base >> 16) & 255u) * (1.0f / 255.0f) * gain;
     const float g = (float)((base >> 8) & 255u) * (1.0f / 255.0f) * gain;
@@ -202,16 +274,12 @@ static uint32_t scale_rgb(uint32_t base, float gain) {
     return pack_argb(1.0f, r, g, b);
 }
 
+/* Ease t from 0 to 1 with a smooth start and end. t outside 0..1 is clamped. */
 static float smooth_step(float t) {
-    if (t <= 0.0f) {
-        return 0.0f;
-    }
-    if (t >= 1.0f) {
-        return 1.0f;
-    }
-    return t * t * (3.0f - 2.0f * t);
+    return shz_smoothstepf_safe(t, 0.0f, 1.0f);
 }
 
+/* Fill the tileable RGB565 noise texture the cloud shader scrolls. Runs once at load. */
 static void build_noise_texture(void) {
     uint32_t y;
     uint32_t x;
@@ -243,6 +311,7 @@ static void build_noise_texture(void) {
     pvr_txr_load(noise_ram, tex_noise, NOISE_BYTES);
 }
 
+/* Set up both shaders and compile every polygon header once at load. */
 static void compile_all_headers(void) {
     pvr_poly_cxt_t cxt;
     const int fmt565 = PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED;
@@ -263,6 +332,7 @@ static void compile_all_headers(void) {
     cxt.depth.comparison = PVR_DEPTHCMP_GREATER;
     cxt.depth.write = PVR_DEPTHWRITE_ENABLE;
     pvr_poly_compile(&hdr_geom_op, &cxt);
+    sh4der_dense_strip6(&hdr_geom_op);
 
     pvr_poly_cxt_col(&cxt, PVR_LIST_TR_POLY);
     cxt.gen.culling = PVR_CULLING_NONE;
@@ -272,6 +342,7 @@ static void compile_all_headers(void) {
     cxt.blend.src = PVR_BLEND_SRCALPHA;
     cxt.blend.dst = PVR_BLEND_ONE;
     pvr_poly_compile(&hdr_geom_tr, &cxt);
+    sh4der_dense_strip6(&hdr_geom_tr);
 
     pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, fmt565,
                      (int)CLOUD_TEX_SIDE, (int)CLOUD_TEX_SIDE,
@@ -297,6 +368,7 @@ static void compile_all_headers(void) {
     pvr_poly_compile(&hdr_present_op, &cxt);
 }
 
+/* Build the camera axes from a position, a look-at target and a roll angle in radians. */
 static void build_cam_basis(cam_basis_t *cam, shz_vec3_t pos, shz_vec3_t target,
                             float roll, float focal) {
     const shz_vec3_t world_up = { .x = 0.0f, .y = 1.0f, .z = 0.0f };
@@ -313,80 +385,101 @@ static void build_cam_basis(cam_basis_t *cam, shz_vec3_t pos, shz_vec3_t target,
     cam->up = shz_vec3_sub(shz_vec3_scale(u0, sr.cos), shz_vec3_scale(r0, sr.sin));
 }
 
-static int proj_vec(const cam_basis_t *cam, shz_vec3_t p,
-                    float *sx, float *sy, float *iw) {
+/*
+ * Project a world point to render-target pixels. Returns false, and writes nothing, when the
+ * point is closer than the near distance.
+ */
+static bool proj_vec(const cam_basis_t *cam, shz_vec3_t p,
+                     float *sx, float *sy, float *iw) {
     const shz_vec3_t d = shz_vec3_sub(p, cam->pos);
     const float zc = shz_vec3_dot(d, cam->fwd);
     float inv_z;
 
-    if (zc < 0.35f) {
-        return 0;
+    if (zc < NEAR_Z) {
+        return false;
     }
     inv_z = shz_invf(zc);
     *sx = (float)RTT_W * 0.5f + shz_vec3_dot(d, cam->right) * cam->focal * inv_z;
     *sy = (float)RTT_H * 0.53f - shz_vec3_dot(d, cam->up) * cam->focal * inv_z;
     *iw = inv_z;
-    return 1;
+    return true;
 }
 
-static void push_tri_buf(tri2d_t *arr, uint32_t *cnt, uint32_t cap,
-                         float x0, float y0, float iw0, uint32_t c0,
-                         float x1, float y1, float iw1, uint32_t c1,
-                         float x2, float y2, float iw2, uint32_t c2) {
-    tri2d_t *t;
+/* Project a world point and keep the result together with whether it can be drawn. */
+static proj_pt_t proj_corner(const cam_basis_t *cam, shz_vec3_t p) {
+    proj_pt_t out = { 0.0f, 0.0f, 0.0f, false };
+
+    out.ok = proj_vec(cam, p, &out.x, &out.y, &out.iw);
+    return out;
+}
+
+/* Take the next free primitive of a list. Returns null when the list is full. */
+static prim2d_t *next_prim(prim2d_t *arr, uint32_t *cnt, uint32_t cap) {
+    prim2d_t *prim;
 
     if (*cnt >= cap) {
-        return;
+        return NULL;
     }
-    t = &arr[*cnt];
-    t->x[0] = x0;
-    t->y[0] = y0;
-    t->iw[0] = iw0;
-    t->col[0] = c0;
-    t->x[1] = x1;
-    t->y[1] = y1;
-    t->iw[1] = iw1;
-    t->col[1] = c1;
-    t->x[2] = x2;
-    t->y[2] = y2;
-    t->iw[2] = iw2;
-    t->col[2] = c2;
+    prim = &arr[*cnt];
     (*cnt)++;
+    return prim;
 }
 
-static void emit_cel_tri(frame_buf_t *fb, const cam_basis_t *cam,
-                         shz_vec3_t a, shz_vec3_t b, shz_vec3_t c,
-                         uint32_t base_col, int is_tr, uint32_t tr_col) {
-    float x0, y0, iw0;
-    float x1, y1, iw1;
-    float x2, y2, iw2;
-    shz_vec3_t n;
-    float ndl;
-    float gain;
-    uint32_t c_use;
+static void set_prim_corner(prim2d_t *prim, uint32_t slot, const proj_pt_t *pt) {
+    prim->x[slot] = pt->x;
+    prim->y[slot] = pt->y;
+    prim->iw[slot] = pt->iw;
+}
 
-    if (!proj_vec(cam, a, &x0, &y0, &iw0)) {
+/* Append one triangle in one colour to a list. A full list drops it. */
+static void push_tri(prim2d_t *arr, uint32_t *cnt, uint32_t cap,
+                     const proj_pt_t *a, const proj_pt_t *b, const proj_pt_t *c,
+                     uint32_t col) {
+    prim2d_t *prim = next_prim(arr, cnt, cap);
+
+    if (!prim) {
         return;
     }
-    if (!proj_vec(cam, b, &x1, &y1, &iw1)) {
+    set_prim_corner(prim, 0u, a);
+    set_prim_corner(prim, 1u, b);
+    set_prim_corner(prim, 2u, c);
+    prim->col = col;
+    prim->count = 3u;
+}
+
+/*
+ * Append the quad a, b, c, d (corners in order around its edge) to a list as one strip. The
+ * strip order b, c, a, d gives the triangles (a, b, c) and (a, c, d) with their winding kept.
+ * A full list drops it.
+ */
+static void push_quad(prim2d_t *arr, uint32_t *cnt, uint32_t cap,
+                      const proj_pt_t *a, const proj_pt_t *b,
+                      const proj_pt_t *c, const proj_pt_t *d,
+                      uint32_t col) {
+    prim2d_t *prim = next_prim(arr, cnt, cap);
+
+    if (!prim) {
         return;
     }
-    if (!proj_vec(cam, c, &x2, &y2, &iw2)) {
-        return;
-    }
-    if (is_tr) {
-        push_tri_buf(fb->tr_tris, &fb->tr_count, MAX_TR_TRIS,
-                     x0, y0, iw0, tr_col,
-                     x1, y1, iw1, tr_col,
-                     x2, y2, iw2, tr_col);
-        return;
-    }
-    n = shz_vec3_normalize_safe(shz_vec3_cross(shz_vec3_sub(b, a), shz_vec3_sub(c, a)));
-    ndl = n.x * 0.48f + n.y * 0.72f + n.z * 0.50f;
+    set_prim_corner(prim, 0u, b);
+    set_prim_corner(prim, 1u, c);
+    set_prim_corner(prim, 2u, a);
+    set_prim_corner(prim, 3u, d);
+    prim->col = col;
+    prim->count = PRIM_MAX_VERTS;
+}
+
+/* Colour of an opaque face: base_col in one of three flat light bands from its normal. */
+static uint32_t cel_face_colour(shz_vec3_t a, shz_vec3_t b, shz_vec3_t c, uint32_t base_col) {
+    const shz_vec3_t n = shz_vec3_normalize_safe(
+        shz_vec3_cross(shz_vec3_sub(b, a), shz_vec3_sub(c, a)));
+    float ndl = n.x * 0.48f + n.y * 0.72f + n.z * 0.50f;
+    float gain;
+
     if (ndl < 0.0f) {
         ndl = -ndl * 0.45f;
     }
-    /* Crisp 3-band anime cel lighting step. */
+    /* Three flat light bands: lit, mid and shadow. */
     if (ndl > 0.68f) {
         gain = 1.15f;
     } else if (ndl > 0.25f) {
@@ -394,27 +487,81 @@ static void emit_cel_tri(frame_buf_t *fb, const cam_basis_t *cam,
     } else {
         gain = 0.46f;
     }
-    c_use = scale_rgb(base_col, gain);
-    push_tri_buf(fb->op_tris, &fb->op_count, MAX_OP_TRIS,
-                 x0, y0, iw0, c_use,
-                 x1, y1, iw1, c_use,
-                 x2, y2, iw2, c_use);
+    return scale_rgb(base_col, gain);
 }
 
+/*
+ * Project one world triangle and queue it. An opaque triangle gets its flat light band from
+ * its face normal. A translucent one (is_tr) is queued with tr_col unchanged. The triangle
+ * is dropped when any corner is too near.
+ */
+static void emit_cel_tri(frame_buf_t *fb, const cam_basis_t *cam,
+                         shz_vec3_t a, shz_vec3_t b, shz_vec3_t c,
+                         uint32_t base_col, bool is_tr, uint32_t tr_col) {
+    const proj_pt_t pa = proj_corner(cam, a);
+    const proj_pt_t pb = proj_corner(cam, b);
+    const proj_pt_t pc = proj_corner(cam, c);
+
+    if (!pa.ok || !pb.ok || !pc.ok) {
+        return;
+    }
+    if (is_tr) {
+        push_tri(fb->tr_prims, &fb->tr_count, MAX_TR_PRIMS, &pa, &pb, &pc, tr_col);
+        return;
+    }
+    push_tri(fb->op_prims, &fb->op_count, MAX_OP_PRIMS, &pa, &pb, &pc,
+             cel_face_colour(a, b, c, base_col));
+}
+
+/*
+ * Project the world quad a, b, c, d and queue it as one four-vertex strip. The quad is the
+ * two triangles (a, b, c) and (a, c, d). When one corner is too near, the triangle that does
+ * not use that corner is still queued by itself, and the other is dropped.
+ */
 static void emit_cel_quad(frame_buf_t *fb, const cam_basis_t *cam,
                           shz_vec3_t a, shz_vec3_t b, shz_vec3_t c, shz_vec3_t d,
-                          uint32_t col) {
-    emit_cel_tri(fb, cam, a, b, c, col, 0, 0u);
-    emit_cel_tri(fb, cam, a, c, d, col, 0, 0u);
+                          uint32_t base_col, bool is_tr, uint32_t tr_col) {
+    const proj_pt_t pa = proj_corner(cam, a);
+    const proj_pt_t pb = proj_corner(cam, b);
+    const proj_pt_t pc = proj_corner(cam, c);
+    const proj_pt_t pd = proj_corner(cam, d);
+    prim2d_t *arr = fb->op_prims;
+    uint32_t *cnt = &fb->op_count;
+    uint32_t cap = MAX_OP_PRIMS;
+    uint32_t col = tr_col;
+
+    if (!pa.ok || !pc.ok) {
+        return;
+    }
+    if (!pb.ok && !pd.ok) {
+        return;
+    }
+    if (is_tr) {
+        arr = fb->tr_prims;
+        cnt = &fb->tr_count;
+        cap = MAX_TR_PRIMS;
+    } else if (pb.ok) {
+        col = cel_face_colour(a, b, c, base_col);
+    } else {
+        col = cel_face_colour(a, c, d, base_col);
+    }
+    if (pb.ok && pd.ok) {
+        push_quad(arr, cnt, cap, &pa, &pb, &pc, &pd, col);
+    } else if (pb.ok) {
+        push_tri(arr, cnt, cap, &pa, &pb, &pc, col);
+    } else {
+        push_tri(arr, cnt, cap, &pa, &pc, &pd, col);
+    }
 }
 
+/* Queue a box from its centre and three half-axes. The +ax face takes col_front. */
 static void emit_box_3d(frame_buf_t *fb, const cam_basis_t *cam,
                         shz_vec3_t ctr, shz_vec3_t ax, shz_vec3_t ay, shz_vec3_t az,
                         uint32_t col_main, uint32_t col_front) {
-    shz_vec3_t p[8];
+    shz_vec3_t p[BOX_CORNERS];
     uint32_t i;
 
-    for (i = 0u; i < 8u; i++) {
+    for (i = 0u; i < BOX_CORNERS; i++) {
         const float sx = (i & 1u) ? 1.0f : -1.0f;
         const float sy = (i & 2u) ? 1.0f : -1.0f;
         const float sz = (i & 4u) ? 1.0f : -1.0f;
@@ -424,14 +571,15 @@ static void emit_box_3d(frame_buf_t *fb, const cam_basis_t *cam,
         v = shz_vec3_add(v, shz_vec3_scale(az, sz));
         p[i] = v;
     }
-    emit_cel_quad(fb, cam, p[1], p[3], p[7], p[5], col_front);
-    emit_cel_quad(fb, cam, p[0], p[4], p[6], p[2], col_main);
-    emit_cel_quad(fb, cam, p[4], p[5], p[7], p[6], col_main);
-    emit_cel_quad(fb, cam, p[0], p[2], p[3], p[1], col_main);
-    emit_cel_quad(fb, cam, p[2], p[6], p[7], p[3], col_main);
-    emit_cel_quad(fb, cam, p[0], p[1], p[5], p[4], col_main);
+    emit_cel_quad(fb, cam, p[1], p[3], p[7], p[5], col_front, false, 0u);
+    emit_cel_quad(fb, cam, p[0], p[4], p[6], p[2], col_main, false, 0u);
+    emit_cel_quad(fb, cam, p[4], p[5], p[7], p[6], col_main, false, 0u);
+    emit_cel_quad(fb, cam, p[0], p[2], p[3], p[1], col_main, false, 0u);
+    emit_cel_quad(fb, cam, p[2], p[6], p[7], p[3], col_main, false, 0u);
+    emit_cel_quad(fb, cam, p[0], p[1], p[5], p[4], col_main, false, 0u);
 }
 
+/* Queue a four-sided spike from a square base to a tip. */
 static void emit_spike_cone(frame_buf_t *fb, const cam_basis_t *cam,
                             shz_vec3_t base, shz_vec3_t tip, float rad, uint32_t col) {
     const shz_vec3_t side = { .x = 0.0f, .y = 0.0f, .z = rad };
@@ -441,19 +589,20 @@ static void emit_spike_cone(frame_buf_t *fb, const cam_basis_t *cam,
     const shz_vec3_t v2 = shz_vec3_add(base, up_off);
     const shz_vec3_t v3 = shz_vec3_sub(base, up_off);
 
-    emit_cel_tri(fb, cam, v0, v2, tip, col, 0, 0u);
-    emit_cel_tri(fb, cam, v2, v1, tip, col, 0, 0u);
-    emit_cel_tri(fb, cam, v1, v3, tip, col, 0, 0u);
-    emit_cel_tri(fb, cam, v3, v0, tip, col, 0, 0u);
+    emit_cel_tri(fb, cam, v0, v2, tip, col, false, 0u);
+    emit_cel_tri(fb, cam, v2, v1, tip, col, false, 0u);
+    emit_cel_tri(fb, cam, v1, v3, tip, col, false, 0u);
+    emit_cel_tri(fb, cam, v3, v0, tip, col, false, 0u);
 }
 
+/* Queue the ring of translucent flame triangles around a fighter. */
 static void emit_aura_flames(frame_buf_t *fb, const cam_basis_t *cam,
                              shz_vec3_t ctr, float scale, float phase,
                              uint32_t col_inner, uint32_t col_outer) {
     uint32_t k;
 
-    for (k = 0u; k < 6u; k++) {
-        const float th = phase + DEMO_TAU * (float)k / 6.0f;
+    for (k = 0u; k < AURA_FLAMES; k++) {
+        const float th = phase + (float)k * AURA_STEP;
         const shz_sincos_t s = shz_sincosf(th);
         const shz_sincos_t sn = shz_sincosf(th + 0.55f);
         const shz_vec3_t b0 = {
@@ -472,12 +621,13 @@ static void emit_aura_flames(frame_buf_t *fb, const cam_basis_t *cam,
             .z = ctr.z + s.sin * 0.42f * scale
         };
 
-        emit_cel_tri(fb, cam, b0, b1, tip, 0u, 1, col_outer);
+        emit_cel_tri(fb, cam, b0, b1, tip, 0u, true, col_outer);
         emit_cel_tri(fb, cam, shz_vec3_lerp(b0, ctr, 0.4f),
-                     shz_vec3_lerp(b1, ctr, 0.4f), tip, 0u, 1, col_inner);
+                     shz_vec3_lerp(b1, ctr, 0.4f), tip, 0u, true, col_inner);
     }
 }
 
+/* Queue one fighter: torso, belt, head, hair, arms, legs and, when strong enough, aura. */
 static void emit_fighter(frame_buf_t *fb, const cam_basis_t *cam,
                          const fighter_pose_t *fp, float time_s) {
     const shz_sincos_t sl = shz_sincosf(fp->lean);
@@ -510,14 +660,15 @@ static void emit_fighter(frame_buf_t *fb, const cam_basis_t *cam,
                                            shz_vec3_scale(rgt, 0.10f));
     const shz_vec3_t l_hip  = shz_vec3_add(shz_vec3_add(torso_c, shz_vec3_scale(upv, -0.18f)),
                                            shz_vec3_scale(rgt, -0.10f));
-    const shz_vec3_t r_foot = shz_vec3_add(shz_vec3_add(r_hip, shz_vec3_scale(upv, -0.34f + fp->kick_r * 0.28f)),
-                                           shz_vec3_scale(fwd, fp->kick_r * 0.45f - 0.08f));
+    const shz_vec3_t r_foot = shz_vec3_add(
+        shz_vec3_add(r_hip, shz_vec3_scale(upv, -0.34f + fp->kick_r * 0.28f)),
+        shz_vec3_scale(fwd, fp->kick_r * 0.45f - 0.08f));
     const shz_vec3_t l_foot = shz_vec3_add(shz_vec3_add(l_hip, shz_vec3_scale(upv, -0.36f)),
                                            shz_vec3_scale(fwd, -0.15f));
     const float fist_sz = 0.068f + fp->punch_r * 0.055f;
     uint32_t k;
 
-    /* Torso & belt */
+    /* Torso and belt */
     emit_box_3d(fb, cam, torso_c, shz_vec3_scale(fwd, 0.10f),
                 shz_vec3_scale(upv, 0.18f), shz_vec3_scale(rgt, 0.14f),
                 col_gi, col_gi);
@@ -525,7 +676,7 @@ static void emit_fighter(frame_buf_t *fb, const cam_basis_t *cam,
                 shz_vec3_scale(fwd, 0.108f), shz_vec3_scale(upv, 0.04f),
                 shz_vec3_scale(rgt, 0.145f), col_belt, col_belt);
 
-    /* Head + clear face visor so punch-to-face reads cleanly */
+    /* Head, with a dark visor so the face reads clearly when the punch lands */
     emit_box_3d(fb, cam, head_c, shz_vec3_scale(head_fwd, 0.10f),
                 shz_vec3_scale(head_up, 0.11f), shz_vec3_scale(rgt, 0.095f),
                 col_skin, col_skin);
@@ -534,8 +685,8 @@ static void emit_fighter(frame_buf_t *fb, const cam_basis_t *cam,
                 shz_vec3_scale(head_fwd, 0.015f), shz_vec3_scale(head_up, 0.020f),
                 shz_vec3_scale(rgt, 0.075f), col_visor, col_visor);
 
-    /* Spiky anime hair crown */
-    for (k = 0u; k < 5u; k++) {
+    /* Crown of hair spikes */
+    for (k = 0u; k < HAIR_SPIKES; k++) {
         const float ao = ((float)k - 2.0f) * 0.055f;
         const shz_vec3_t hb = shz_vec3_add(head_c, shz_vec3_scale(head_up, 0.09f));
         shz_vec3_t tip = shz_vec3_add(head_c, shz_vec3_scale(head_up, 0.29f));
@@ -545,7 +696,7 @@ static void emit_fighter(frame_buf_t *fb, const cam_basis_t *cam,
         emit_spike_cone(fb, cam, shz_vec3_add(hb, shz_vec3_scale(rgt, ao)), tip, 0.06f, col_hair);
     }
 
-    /* Arms + fists */
+    /* Arms and fists */
     emit_box_3d(fb, cam, shz_vec3_lerp(r_sh, r_fist, 0.45f),
                 shz_vec3_scale(fwd, 0.12f + fp->punch_r * 0.40f),
                 shz_vec3_scale(upv, 0.050f), shz_vec3_scale(rgt, 0.050f),
@@ -562,7 +713,7 @@ static void emit_fighter(frame_buf_t *fb, const cam_basis_t *cam,
                 shz_vec3_scale(fwd, 0.065f), shz_vec3_scale(upv, 0.065f),
                 shz_vec3_scale(rgt, 0.065f), col_skin, col_skin);
 
-    /* Legs + boots */
+    /* Legs and boots */
     emit_box_3d(fb, cam, shz_vec3_lerp(r_hip, r_foot, 0.5f),
                 shz_vec3_scale(fwd, 0.07f + fp->kick_r * 0.18f),
                 shz_vec3_scale(upv, 0.18f), shz_vec3_scale(rgt, 0.06f),
@@ -583,15 +734,15 @@ static void emit_fighter(frame_buf_t *fb, const cam_basis_t *cam,
     }
 }
 
+/* Queue a translucent ring that faces the camera, from radius r_in to r_out. */
 static void emit_shockwave_ring(frame_buf_t *fb, const cam_basis_t *cam,
                                 shz_vec3_t ctr, float r_in, float r_out,
                                 float roll, uint32_t col) {
     uint32_t k;
-    const uint32_t segs = 12u;
 
-    for (k = 0u; k < segs; k++) {
-        const float a0 = DEMO_TAU * (float)k / (float)segs + roll;
-        const float a1 = DEMO_TAU * (float)(k + 1u) / (float)segs + roll;
+    for (k = 0u; k < RING_SEGMENTS; k++) {
+        const float a0 = (float)k * RING_STEP + roll;
+        const float a1 = (float)(k + 1u) * RING_STEP + roll;
         const shz_sincos_t s0 = shz_sincosf(a0);
         const shz_sincos_t s1 = shz_sincosf(a1);
         const shz_vec3_t p0i = shz_vec3_add(ctr, shz_vec3_add(
@@ -607,11 +758,11 @@ static void emit_shockwave_ring(frame_buf_t *fb, const cam_basis_t *cam,
             shz_vec3_scale(cam->right, s1.cos * r_out),
             shz_vec3_scale(cam->up, s1.sin * r_out)));
 
-        emit_cel_tri(fb, cam, p0i, p0o, p1o, 0u, 1, col);
-        emit_cel_tri(fb, cam, p0i, p1o, p1i, 0u, 1, col);
+        emit_cel_quad(fb, cam, p0i, p0o, p1o, p1i, 0u, true, col);
     }
 }
 
+/* Queue the sparks that fly out from an impact. age is seconds since the impact. */
 static void emit_sparks_burst(frame_buf_t *fb, const cam_basis_t *cam,
                               shz_vec3_t origin, float age, float spread,
                               uint32_t col) {
@@ -634,10 +785,11 @@ static void emit_sparks_burst(frame_buf_t *fb, const cam_basis_t *cam,
         const shz_vec3_t p1 = shz_vec3_add(origin, shz_vec3_scale(dir, d1));
         const shz_vec3_t side = shz_vec3_scale(cam->up, 0.045f);
 
-        emit_cel_tri(fb, cam, p0, shz_vec3_add(p1, side), shz_vec3_sub(p1, side), 0u, 1, col);
+        emit_cel_tri(fb, cam, p0, shz_vec3_add(p1, side), shz_vec3_sub(p1, side), 0u, true, col);
     }
 }
 
+/* Queue the screen-space streaks that radiate from the centre of the picture. */
 static void emit_speed_lines(frame_buf_t *fb, float intensity, float spin) {
     uint32_t k;
     const float cx = (float)RTT_W * 0.5f;
@@ -645,29 +797,38 @@ static void emit_speed_lines(frame_buf_t *fb, float intensity, float spin) {
     const uint32_t col = pack_argb(intensity * 0.55f, 1.0f, 0.96f, 0.78f);
 
     for (k = 0u; k < NUM_SPEED_LINES; k++) {
-        const float a = spin + DEMO_TAU * (float)k / (float)NUM_SPEED_LINES;
+        const float a = spin + (float)k * SPEED_LINE_STEP;
         const shz_sincos_t s0 = shz_sincosf(a);
         const shz_sincos_t s1 = shz_sincosf(a + 0.024f);
         const float r_in = 36.0f + (float)(k & 3u) * 10.0f;
         const float r_out = 138.0f;
+        const proj_pt_t inner = { cx + s0.cos * r_in, cy + s0.sin * r_in, SPEED_LINE_IW, true };
+        const proj_pt_t outer0 = { cx + s0.cos * r_out, cy + s0.sin * r_out, SPEED_LINE_IW, true };
+        const proj_pt_t outer1 = { cx + s1.cos * r_out, cy + s1.sin * r_out, SPEED_LINE_IW, true };
 
-        push_tri_buf(fb->tr_tris, &fb->tr_count, MAX_TR_TRIS,
-                     cx + s0.cos * r_in,  cy + s0.sin * r_in,  25.0f, col,
-                     cx + s0.cos * r_out, cy + s0.sin * r_out, 25.0f, col,
-                     cx + s1.cos * r_out, cy + s1.sin * r_out, 25.0f, col);
+        push_tri(fb->tr_prims, &fb->tr_count, MAX_TR_PRIMS, &inner, &outer0, &outer1, col);
     }
 }
 
+/* Project one cloud quad and queue it. The quad is dropped if any corner is too near. */
 static void push_cloud_quad(frame_buf_t *fb, const cam_basis_t *cam,
                             shz_vec3_t p0, shz_vec3_t p1, shz_vec3_t p2, shz_vec3_t p3,
                             float u0, float v0, float u1, float v1,
                             uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3,
                             uint8_t depth_cmp) {
     cloud_quad2d_t *q;
-    float x0, y0, iw0;
-    float x1, y1, iw1;
-    float x2, y2, iw2;
-    float x3, y3, iw3;
+    float x0;
+    float y0;
+    float iw0;
+    float x1;
+    float y1;
+    float iw1;
+    float x2;
+    float y2;
+    float iw2;
+    float x3;
+    float y3;
+    float iw3;
 
     if (fb->cloud_count >= MAX_CLOUD_QUADS) {
         return;
@@ -684,7 +845,8 @@ static void push_cloud_quad(frame_buf_t *fb, const cam_basis_t *cam,
     if (!proj_vec(cam, p3, &x3, &y3, &iw3)) {
         return;
     }
-    q = &fb->clouds[fb->cloud_count++];
+    q = &fb->clouds[fb->cloud_count];
+    fb->cloud_count++;
     q->x[0] = x0;
     q->y[0] = y0;
     q->iw[0] = iw0;
@@ -713,8 +875,9 @@ static void push_cloud_quad(frame_buf_t *fb, const cam_basis_t *cam,
     q->depth_cmp = depth_cmp;
 }
 
+/* Queue the flat cloud sea under the arena and the six drifting cloud banks. */
 static void emit_volumetric_clouds_3d(frame_buf_t *fb, const cam_basis_t *cam, float t_s) {
-    /* Cloud sea deck below arena */
+    /* Corners of the cloud sea grid below the arena */
     static const float sea_x[3] = { -16.0f, 0.0f, 16.0f };
     static const float sea_z[3] = { -12.0f, -2.0f, 8.0f };
     const float u_mid = 0.5f * (U_CLD_0 + U_CLD_1);
@@ -734,12 +897,12 @@ static void emit_volumetric_clouds_3d(frame_buf_t *fb, const cam_basis_t *cam, f
             push_cloud_quad(fb, cam, p0, p1, p2, p3,
                             U_CLD_0, V_CLD_0, U_CLD_1, V_CLD_1,
                             COL_CLD_TINT_SEA, COL_CLD_TINT_SEA,
-                            COL_CLD_TINT_SEA, COL_CLD_TINT_SEA, 0u);
+                            COL_CLD_TINT_SEA, COL_CLD_TINT_SEA, CLOUD_LAYER_SEA);
         }
     }
 
-    /* Mid-air drifting volumetric cloud banks with feathered edges (center bright, rim zero) */
-    for (b = 0u; b < 6u; b++) {
+    /* Drifting cloud banks. Each is four quads, bright at the centre and black at the rim. */
+    for (b = 0u; b < CLOUD_BANKS; b++) {
         const shz_sincos_t sb = shz_sincosf(t_s * 0.35f + (float)b * 1.15f);
         const float cx = ((float)(b % 3u) - 1.0f) * 2.8f + sb.cos * 0.8f;
         const float cy = -0.7f + (float)(b / 3u) * 1.65f + sb.sin * 0.25f;
@@ -760,21 +923,25 @@ static void emit_volumetric_clouds_3d(frame_buf_t *fb, const cam_basis_t *cam, f
 
         push_cloud_quad(fb, cam, top_l, top_m, mid_l, ctr,
                         U_CLD_0, V_CLD_0, u_mid, v_mid,
-                        COL_BLACK, COL_BLACK, COL_BLACK, COL_CLD_TINT_FG, 1u);
+                        COL_BLACK, COL_BLACK, COL_BLACK, COL_CLD_TINT_FG, CLOUD_LAYER_FG);
         push_cloud_quad(fb, cam, top_m, top_r, ctr, mid_r,
                         u_mid, V_CLD_0, U_CLD_1, v_mid,
-                        COL_BLACK, COL_BLACK, COL_CLD_TINT_FG, COL_BLACK, 1u);
+                        COL_BLACK, COL_BLACK, COL_CLD_TINT_FG, COL_BLACK, CLOUD_LAYER_FG);
         push_cloud_quad(fb, cam, mid_l, ctr, bot_l, bot_m,
                         U_CLD_0, v_mid, u_mid, V_CLD_1,
-                        COL_BLACK, COL_CLD_TINT_FG, COL_BLACK, COL_BLACK, 1u);
+                        COL_BLACK, COL_CLD_TINT_FG, COL_BLACK, COL_BLACK, CLOUD_LAYER_FG);
         push_cloud_quad(fb, cam, ctr, mid_r, bot_m, bot_r,
                         u_mid, v_mid, U_CLD_1, V_CLD_1,
-                        COL_CLD_TINT_FG, COL_BLACK, COL_BLACK, COL_BLACK, 1u);
+                        COL_CLD_TINT_FG, COL_BLACK, COL_BLACK, COL_BLACK, CLOUD_LAYER_FG);
     }
 }
 
+/*
+ * Work out the fight for one frame number and fill fb with everything that frame draws.
+ * The result depends only on frame_idx, so any frame can be built on its own.
+ */
 static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
-    const float t_s = (float)frame_idx * (1.0f / 60.0f);
+    const float t_s = (float)frame_idx * FRAME_DT;
     const float f = (float)frame_idx;
     cam_basis_t cam;
     shz_vec3_t cam_pos;
@@ -786,7 +953,7 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
     float impact_age = -1.0f;
     shz_vec3_t impact_pos = { .x = 0.0f, .y = 0.5f, .z = 0.0f };
     float speed_line_alpha = 0.0f;
-    int has_blast = 0;
+    bool has_blast = false;
     shz_vec3_t blast_pos = { .x = 0.0f, .y = 0.0f, .z = 0.0f };
     float blast_spin = 0.0f;
 
@@ -798,11 +965,11 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
     fb->sun_du = 0.055f;
     fb->sun_dv = -0.045f;
     fb->bloom_thr = 0xffdcdcdcu;
-    fb->impact_invert = 0;
+    fb->impact_invert = false;
     fb->sky_top = COL_SKY_TOP;
     fb->sky_bot = COL_SKY_BOT;
 
-    hero.is_hero = 1;
+    hero.is_hero = true;
     hero.facing = 1.0f;
     hero.lean = 0.12f;
     hero.head_snap = 0.0f;
@@ -811,7 +978,7 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
     hero.kick_r = 0.0f;
     hero.aura_amp = 1.0f;
 
-    rival.is_hero = 0;
+    rival.is_hero = false;
     rival.facing = -1.0f;
     rival.lean = 0.12f;
     rival.head_snap = 0.0f;
@@ -820,10 +987,10 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
     rival.kick_r = 0.0f;
     rival.aura_amp = 1.0f;
 
-    if (frame_idx < 210u) {
-        /* ACT 1: Power up & mid-air fist clash */
-        const float u = f / 210.0f;
-        const float dash = smooth_step((f - 85.0f) / 48.0f);
+    if (frame_idx < ACT1_END_FRAME) {
+        /* Act 1: both fighters power up, dash in, and their fists clash in mid-air. */
+        const float u = f * ACT1_INV_FRAMES;
+        const float dash = smooth_step((f - 85.0f) * (1.0f / 48.0f));
         const float sep = 2.4f * (1.0f - dash) + 0.34f;
         const shz_sincos_t orb = shz_sincosf(u * 2.2f);
 
@@ -835,30 +1002,38 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
         hero.aura_amp = 0.9f + 0.6f * dash;
         rival.aura_amp = 0.9f + 0.6f * dash;
 
-        if (frame_idx >= 134u && frame_idx < 145u) {
+        if (frame_idx >= CLASH_BLOOM_FIRST && frame_idx < CLASH_BLOOM_END) {
             fb->bloom_thr = 0xffb4b4b4u;
         }
-        if (frame_idx == 136u) {
-            fb->impact_invert = 1;
+        if (frame_idx == CLASH_INVERT_FRAME) {
+            fb->impact_invert = true;
         }
-        if (frame_idx >= 135u) {
-            impact_age = (f - 135.0f) * (1.0f / 60.0f);
+        if (frame_idx >= CLASH_FRAME) {
+            impact_age = (f - (float)CLASH_FRAME) * FRAME_DT;
             impact_pos = (shz_vec3_t){ .x = 0.0f, .y = 0.50f, .z = 0.0f };
-            speed_line_alpha = 0.72f * (1.0f - smooth_step((f - 135.0f) / 55.0f));
+            speed_line_alpha = 0.72f * (1.0f - smooth_step(impact_age * (60.0f / 55.0f)));
         }
-        cam_pos = (shz_vec3_t){ .x = orb.sin * 1.4f, .y = -0.35f + u * 0.85f, .z = 3.5f - dash * 0.95f };
+        cam_pos = (shz_vec3_t){
+            .x = orb.sin * 1.4f,
+            .y = -0.35f + u * 0.85f,
+            .z = 3.5f - dash * 0.95f
+        };
         cam_tgt = (shz_vec3_t){ .x = 0.0f, .y = 0.35f, .z = 0.0f };
         cam_roll = 0.06f * orb.sin;
-    } else if (frame_idx < 510u) {
-        /* ACT 2: High-speed aerial cloud dogfight with depth camera chase */
-        const float dt = (f - 210.0f) * (1.0f / 60.0f);
+    } else if (frame_idx < ACT2_END_FRAME) {
+        /* Act 2: a fast chase through the clouds, with the camera following in depth. */
+        const float dt = (f - (float)ACT1_END_FRAME) * FRAME_DT;
         const shz_sincos_t s1 = shz_sincosf(dt * 3.1f);
         const shz_sincos_t s2 = shz_sincosf(dt * 5.8f);
         const float alt = s1.sin * 1.15f;
 
         fb->act = 1u;
         hero.pos = (shz_vec3_t){ .x = -0.55f + s1.cos * 1.35f, .y = alt, .z = s1.sin * 1.6f };
-        rival.pos = (shz_vec3_t){ .x = hero.pos.x + 0.72f + 0.35f * s2.cos, .y = alt + 0.14f * s2.sin, .z = hero.pos.z - 0.15f };
+        rival.pos = (shz_vec3_t){
+            .x = hero.pos.x + 0.72f + 0.35f * s2.cos,
+            .y = alt + 0.14f * s2.sin,
+            .z = hero.pos.z - 0.15f
+        };
         hero.lean = 0.45f;
         rival.lean = 0.38f;
         hero.punch_r = (s2.sin > 0.0f) ? s2.sin * 0.45f : 0.0f;
@@ -868,14 +1043,18 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
             impact_pos = shz_vec3_lerp(hero.pos, rival.pos, 0.5f);
             impact_pos.y += 0.15f;
         }
-        cam_pos = (shz_vec3_t){ .x = hero.pos.x - 0.8f * s1.sin, .y = alt + 0.45f, .z = hero.pos.z + 2.45f + 0.45f * s2.cos };
+        cam_pos = (shz_vec3_t){
+            .x = hero.pos.x - 0.8f * s1.sin,
+            .y = alt + 0.45f,
+            .z = hero.pos.z + 2.45f + 0.45f * s2.cos
+        };
         cam_tgt = shz_vec3_lerp(hero.pos, rival.pos, 0.5f);
         cam_roll = 0.22f * s1.cos;
         speed_line_alpha = 0.45f;
-    } else if (frame_idx < 720u) {
-        /* ACT 3: Ki blast counter & blinding rush */
-        const float u = (f - 510.0f) / 210.0f;
-        const float rush = smooth_step((u - 0.55f) / 0.45f);
+    } else if (frame_idx < ACT3_END_FRAME) {
+        /* Act 3: the rival fires an energy blast and the hero rushes through it. */
+        const float u = (f - (float)ACT2_END_FRAME) * ACT3_INV_FRAMES;
+        const float rush = smooth_step((u - 0.55f) * (1.0f / 0.45f));
         const shz_sincos_t sb = shz_sincosf(u * 6.0f);
         const shz_vec3_t blast_p = {
             .x = 1.1f - u * 2.8f,
@@ -890,19 +1069,19 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
         hero.lean = 0.20f + rush * 0.40f;
         hero.aura_amp = 1.1f + rush * 0.7f;
 
-        has_blast = 1;
+        has_blast = true;
         blast_pos = blast_p;
         blast_spin = u * 8.0f;
         cam_pos = (shz_vec3_t){ .x = -0.2f + rush * 0.3f, .y = 0.45f, .z = 3.2f - rush * 1.15f };
         cam_tgt = (shz_vec3_t){ .x = 0.0f, .y = 0.42f, .z = 0.0f };
         cam_roll = -0.08f - rush * 0.12f;
         speed_line_alpha = rush * 0.85f;
-    } else if (frame_idx < 930u) {
-        /* ACT 4: THE MEGA FACE PUNCH (Frame 771 impact + hitstop + negative flash!) */
-        const float dt = f - 720.0f;
-        const float wind = smooth_step(dt / 44.0f);
-        const float slam = smooth_step((dt - 44.0f) / 7.0f);
-        const float follow = smooth_step((dt - 60.0f) / 140.0f);
+    } else if (frame_idx < ACT4_END_FRAME) {
+        /* Act 4: the big punch. It lands on PUNCH_FRAME with an inverted flash and a shake. */
+        const float dt = f - (float)ACT3_END_FRAME;
+        const float wind = smooth_step(dt * (1.0f / 44.0f));
+        const float slam = smooth_step((dt - 44.0f) * (1.0f / 7.0f));
+        const float follow = smooth_step((dt - 60.0f) * (1.0f / 140.0f));
         float shake_x = 0.0f;
         float shake_y = 0.0f;
 
@@ -912,36 +1091,44 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
         hero.punch_r = -0.18f * wind + slam * 0.62f;
         hero.aura_amp = 1.55f;
 
-        rival.pos = (shz_vec3_t){ .x = 0.42f + follow * 1.45f, .y = 0.30f - follow * 0.15f, .z = -follow * 0.6f };
+        rival.pos = (shz_vec3_t){
+            .x = 0.42f + follow * 1.45f,
+            .y = 0.30f - follow * 0.15f,
+            .z = -follow * 0.6f
+        };
         rival.head_snap = -slam * 0.92f;
         rival.lean = -slam * 0.48f;
         rival.aura_amp = 0.4f;
 
-        if (frame_idx >= 771u && frame_idx <= 772u) {
-            fb->impact_invert = 1;
+        if (frame_idx >= PUNCH_FRAME && frame_idx <= PUNCH_INVERT_LAST) {
+            fb->impact_invert = true;
         }
-        if (frame_idx >= 771u) {
-            const float ia = (f - 771.0f) * (1.0f / 60.0f);
+        if (frame_idx >= PUNCH_FRAME) {
+            const float ia = (f - (float)PUNCH_FRAME) * FRAME_DT;
             const shz_sincos_t sh = shz_sincosf(dt * 2.4f);
 
             impact_age = ia;
             impact_pos = (shz_vec3_t){ .x = 0.22f, .y = 0.62f, .z = 0.05f };
             fb->bloom_thr = 0xffa8a8a8u;
-            speed_line_alpha = 1.0f - smooth_step(ia / 1.2f);
-            if (frame_idx < 795u) {
+            speed_line_alpha = 1.0f - smooth_step(ia * (1.0f / 1.2f));
+            if (frame_idx < PUNCH_SHAKE_END) {
                 shake_x = sh.sin * 0.12f;
                 shake_y = sh.cos * 0.12f;
             }
         }
-        cam_pos = (shz_vec3_t){ .x = -0.18f + shake_x, .y = 0.46f + shake_y, .z = 2.15f + follow * 0.9f };
+        cam_pos = (shz_vec3_t){
+            .x = -0.18f + shake_x,
+            .y = 0.46f + shake_y,
+            .z = 2.15f + follow * 0.9f
+        };
         cam_tgt = (shz_vec3_t){ .x = 0.02f + follow * 0.35f, .y = 0.48f, .z = 0.0f };
         cam_roll = -0.14f + shake_x * 0.5f;
         cam_focal = 175.0f;
     } else {
-        /* ACT 5: Rival blasts through volumetric clouds into the distance; Hero hovers */
-        const float u = (f - 930.0f) / 270.0f;
+        /* Act 5: the rival is knocked back through the clouds while the hero hovers. */
+        const float u = (f - (float)ACT4_END_FRAME) * ACT5_INV_FRAMES;
         const shz_sincos_t sc = shz_sincosf(u * 18.0f);
-        const float kback = smooth_step(u / 0.72f);
+        const float kback = smooth_step(u * (1.0f / 0.72f));
 
         fb->act = 4u;
         hero.pos = (shz_vec3_t){ .x = -0.95f, .y = 0.48f + 0.08f * sc.sin, .z = 0.35f };
@@ -960,28 +1147,28 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
         impact_age = 0.25f + u * 1.4f;
         impact_pos = rival.pos;
         cam_pos = (shz_vec3_t){ .x = -0.6f + u * 1.1f, .y = 0.65f, .z = 3.2f + u * 0.8f };
-        cam_tgt = shz_vec3_lerp(rival.pos, hero.pos, smooth_step((u - 0.55f) / 0.45f));
+        cam_tgt = shz_vec3_lerp(rival.pos, hero.pos, smooth_step((u - 0.55f) * (1.0f / 0.45f)));
         cam_roll = 0.10f * (1.0f - u);
         speed_line_alpha = 0.65f * (1.0f - u);
     }
 
     build_cam_basis(&cam, cam_pos, cam_tgt, cam_roll, cam_focal);
 
-    /* Volumetric 3D cloud decks + drifting mid-air banks */
+    /* Cloud sea and drifting cloud banks */
     emit_volumetric_clouds_3d(fb, &cam, t_s);
 
-    /* 3D cel-shaded fighters */
+    /* The two fighters */
     emit_fighter(fb, &cam, &hero, t_s);
     emit_fighter(fb, &cam, &rival, t_s);
 
-    /* Shockwave rings, ki blast, + spark bursts */
+    /* Energy blast, shockwave ring and sparks */
     if (has_blast) {
         emit_shockwave_ring(fb, &cam, blast_pos, 0.02f, 0.28f, blast_spin, 0xffff3868u);
         emit_shockwave_ring(fb, &cam, blast_pos, 0.02f, 0.16f, -blast_spin * 1.25f, 0xffffe8b0u);
     }
     if (impact_age >= 0.0f && impact_age < 1.3f) {
         const float r = 0.14f + impact_age * 2.2f;
-        const float ring_w = (fb->act == 4u) ? 0.12f : (r * 0.28f);
+        const float ring_w = (fb->act == ACT_COUNT - 1u) ? 0.12f : (r * 0.28f);
 
         emit_shockwave_ring(fb, &cam, impact_pos,
                             (r > ring_w) ? (r - ring_w) : 0.02f, r,
@@ -993,7 +1180,11 @@ static void sim_and_build_frame(uint32_t frame_idx, frame_buf_t *fb) {
     }
 }
 
-static void submit_tri_list(const pvr_poly_hdr_t *hdr, const tri2d_t *arr, uint32_t cnt) {
+/*
+ * Send a primitive list to the open PVR list through the store queues. Each primitive is
+ * one strip of three or four vertices in its one colour.
+ */
+static void submit_prim_list(const pvr_poly_hdr_t *hdr, const prim2d_t *arr, uint32_t cnt) {
     uint32_t i;
     uint32_t sq;
 
@@ -1003,31 +1194,44 @@ static void submit_tri_list(const pvr_poly_hdr_t *hdr, const tri2d_t *arr, uint3
     sq = sh4der_sqsend_begin();
     sq = sh4der_sqsend_hdr(sq, hdr);
     for (i = 0u; i < cnt; i++) {
-        const tri2d_t *t = &arr[i];
+        const prim2d_t *p = &arr[i];
+        const uint32_t last = p->count - 1u;
+        uint32_t v;
 
-        sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,
-                              t->x[0], t->y[0], t->iw[0], 0.0f, 0.0f, t->col[0]);
-        sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,
-                              t->x[1], t->y[1], t->iw[1], 0.0f, 0.0f, t->col[1]);
+        for (v = 0u; v < last; v++) {
+            sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,
+                                  p->x[v], p->y[v], p->iw[v], 0.0f, 0.0f, p->col);
+        }
         sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL,
-                              t->x[2], t->y[2], t->iw[2], 0.0f, 0.0f, t->col[2]);
+                              p->x[last], p->y[last], p->iw[last], 0.0f, 0.0f, p->col);
     }
     sh4der_sqsend_end(sq);
 }
 
+/*
+ * Send the cloud quads of one layer (CLOUD_LAYER_SEA or CLOUD_LAYER_FG) as 4-vertex strips
+ * after one header. Nothing is sent when the layer has no quads.
+ */
 static void submit_cloud_list(const cloud_quad2d_t *arr, uint32_t cnt, uint8_t target_cmp) {
+    const pvr_poly_hdr_t *hdr = &hdr_cloud_fg;
+    bool open = false;
+    uint32_t sq = 0u;
     uint32_t i;
-    const pvr_poly_hdr_t *hdr = (target_cmp == 0u) ? &hdr_cloud_sea : &hdr_cloud_fg;
 
+    if (target_cmp == CLOUD_LAYER_SEA) {
+        hdr = &hdr_cloud_sea;
+    }
     for (i = 0u; i < cnt; i++) {
         const cloud_quad2d_t *q = &arr[i];
-        uint32_t sq;
 
         if (q->depth_cmp != target_cmp) {
             continue;
         }
-        sq = sh4der_sqsend_begin();
-        sq = sh4der_sqsend_hdr(sq, hdr);
+        if (!open) {
+            sq = sh4der_sqsend_begin();
+            sq = sh4der_sqsend_hdr(sq, hdr);
+            open = true;
+        }
         sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,
                               q->x[0], q->y[0], q->iw[0], q->u[0], q->v[0], q->col[0]);
         sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX,
@@ -1036,10 +1240,13 @@ static void submit_cloud_list(const cloud_quad2d_t *arr, uint32_t cnt, uint8_t t
                               q->x[2], q->y[2], q->iw[2], q->u[2], q->v[2], q->col[2]);
         sq = sh4der_sqsend_vtx(sq, PVR_CMD_VERTEX_EOL,
                               q->x[3], q->y[3], q->iw[3], q->u[3], q->v[3], q->col[3]);
+    }
+    if (open) {
         sh4der_sqsend_end(sq);
     }
 }
 
+/* Pass 0: draw the scrolling cloud shader into the small cloud texture. */
 static void render_cloud_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *gpu_us) {
     hacc_rtt_pass_t pass;
 
@@ -1051,6 +1258,7 @@ static void render_cloud_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *
     hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
 }
 
+/* Pass 1: draw sky, fighters, clouds and effects into the scene texture. */
 static void render_scene_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *gpu_us) {
     hacc_rtt_pass_t pass;
 
@@ -1062,18 +1270,19 @@ static void render_scene_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *
                  0.0f, 0.0f, 1.0f, 1.0f, fb->sky_top, COL_SKY_MID);
     hacc_sq_rect(&hdr_sky_op, 0.0f, (float)RTT_H * 0.56f, (float)RTT_W, (float)RTT_H, 0.01f,
                  0.0f, 0.0f, 1.0f, 1.0f, COL_SKY_MID, fb->sky_bot);
-    submit_tri_list(&hdr_geom_op, fb->op_tris, fb->op_count);
+    submit_prim_list(&hdr_geom_op, fb->op_prims, fb->op_count);
     pvr_list_finish();
 
     pvr_list_begin(PVR_LIST_TR_POLY);
-    submit_cloud_list(fb->clouds, fb->cloud_count, 0u);
-    submit_cloud_list(fb->clouds, fb->cloud_count, 1u);
-    submit_tri_list(&hdr_geom_tr, fb->tr_tris, fb->tr_count);
+    submit_cloud_list(fb->clouds, fb->cloud_count, CLOUD_LAYER_SEA);
+    submit_cloud_list(fb->clouds, fb->cloud_count, CLOUD_LAYER_FG);
+    submit_prim_list(&hdr_geom_tr, fb->tr_prims, fb->tr_count);
     pvr_list_finish();
 
     hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
 }
 
+/* Pass 2: run the outline and bloom shader over the scene texture into the post texture. */
 static void render_post_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *gpu_us) {
     hacc_rtt_pass_t pass;
     const float du = 1.4f / (float)RTT_TEX_W;
@@ -1087,15 +1296,20 @@ static void render_post_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *g
     hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
 }
 
-static void kick_screen_present(const frame_buf_t *fb, int show_hud, uint32_t *cpu_us) {
-    static const char *const act_labels[5] = {
+/*
+ * Pass 3: stretch the post texture over the screen, then draw the act label and, when
+ * show_hud is set, the performance HUD. cpu_us receives the time spent before the label and
+ * HUD are drawn, so the HUD does not count as scene time. cpu_us may be NULL.
+ */
+static void kick_screen_present(const frame_buf_t *fb, bool show_hud, uint32_t *cpu_us) {
+    static const char *const act_labels[ACT_COUNT] = {
         "HACC CLOUDS+CEL | ACT 1: POWER UP & CLASH",
         "HACC CLOUDS+CEL | ACT 2: VOLUMETRIC CLOUD FIGHT",
         "HACC CLOUDS+CEL | ACT 3: KI BLAST COUNTER",
         "HACC CLOUDS+CEL | ACT 4: MEGA FACE PUNCH!",
         "HACC CLOUDS+CEL | ACT 5: CLOUD-SMASH FINISH"
     };
-    const uint32_t act = (fb->act < 5u) ? fb->act : 4u;
+    const uint32_t act = (fb->act < ACT_COUNT) ? fb->act : (ACT_COUNT - 1u);
     uint64_t t0;
     uint64_t t1;
 
@@ -1125,6 +1339,10 @@ static void kick_screen_present(const frame_buf_t *fb, int show_hud, uint32_t *c
     }
 }
 
+/*
+ * Time the four passes over CAL_FRAMES frames and print the averages. Then measure how much
+ * GPU time the HUD itself costs, so the HUD can subtract it from what it shows.
+ */
 static void calibrate_pipeline(void) {
     uint32_t k;
     uint32_t sum_sim = 0u;
@@ -1145,20 +1363,29 @@ static void calibrate_pipeline(void) {
     uint32_t g_hud = 0u;
     pvr_stats_t st;
 
-    sim_and_build_frame(138u, &frame_buf[0]);
+    sim_and_build_frame(CAL_STILL_FRAME, &frame_buf[0]);
     for (k = 0u; k < CAL_FRAMES; k++) {
-        uint32_t c0 = 0u, g0 = 0u, c1 = 0u, g1 = 0u, c2 = 0u, g2 = 0u, c3 = 0u;
-        uint64_t ts0, ts1, tw0, tw1;
+        uint32_t c0 = 0u;
+        uint32_t g0 = 0u;
+        uint32_t c1 = 0u;
+        uint32_t g1 = 0u;
+        uint32_t c2 = 0u;
+        uint32_t g2 = 0u;
+        uint32_t c3 = 0u;
+        uint64_t ts0;
+        uint64_t ts1;
+        uint64_t tw0;
+        uint64_t tw1;
 
         vid_waitvbl();
         render_cloud_rtt(&frame_buf[0], &c0, &g0);
         render_scene_rtt(&frame_buf[0], &c1, &g1);
         render_post_rtt(&frame_buf[0], &c2, &g2);
         vid_waitvbl();
-        kick_screen_present(&frame_buf[0], 0, &c3);
+        kick_screen_present(&frame_buf[0], false, &c3);
 
         ts0 = timer_us_gettime64();
-        sim_and_build_frame(340u + k, &frame_buf[1]);
+        sim_and_build_frame(CAL_SIM_FIRST_FRAME + k, &frame_buf[1]);
         ts1 = timer_us_gettime64();
 
         tw0 = timer_us_gettime64();
@@ -1184,19 +1411,20 @@ static void calibrate_pipeline(void) {
     wait_avg = sum_wait / CAL_FRAMES;
     gpu_avg = (sum_g0 + sum_g1 + sum_g2 + sum_g3) / CAL_FRAMES;
 
-    kick_screen_present(&frame_buf[0], 0, NULL);
+    kick_screen_present(&frame_buf[0], false, NULL);
     sh4der_pvrx_wait_idle();
     if (pvr_get_stats(&st) == 0) {
         g_nohud = (uint32_t)(st.rnd_last_time / 1000u);
     }
-    kick_screen_present(&frame_buf[0], 1, NULL);
+    kick_screen_present(&frame_buf[0], true, NULL);
     sh4der_pvrx_wait_idle();
     if (pvr_get_stats(&st) == 0) {
         g_hud = (uint32_t)(st.rnd_last_time / 1000u);
     }
     hacc_hud_set_gpu_discount(&perf_hud, (g_hud > g_nohud) ? (g_hud - g_nohud) : 0u);
 
-    printf("CAL SH4_SIM_OVR=%luus SH4_SUBMIT=%luus(p0=%lu,p1=%lu,p2=%lu,p3=%lu) WAIT_POST=%luus\n",
+    printf("CAL SH4_SIM_OVR=%luus SH4_SUBMIT=%luus(p0=%lu,p1=%lu,p2=%lu,p3=%lu) "
+           "WAIT_POST=%luus\n",
            (unsigned long)sim_avg,
            (unsigned long)sub_avg,
            (unsigned long)(sum_c0 / CAL_FRAMES),
@@ -1213,9 +1441,17 @@ static void calibrate_pipeline(void) {
 }
 
 #ifdef HACC_NETSHOT_PREFIX
+/* Draw one chosen frame a few times so it is on screen, then save a screenshot of it. */
 static void snap_story_frame(uint32_t frame_idx, const char *name) {
     uint32_t i;
-    uint32_t c0 = 0u, g0 = 0u, c1 = 0u, g1 = 0u, c2 = 0u, g2 = 0u, c3 = 0u, g3 = 0u;
+    uint32_t c0 = 0u;
+    uint32_t g0 = 0u;
+    uint32_t c1 = 0u;
+    uint32_t g1 = 0u;
+    uint32_t c2 = 0u;
+    uint32_t g2 = 0u;
+    uint32_t c3 = 0u;
+    uint32_t g3 = 0u;
     pvr_stats_t st;
 
     sim_and_build_frame(frame_idx, &frame_buf[0]);
@@ -1223,13 +1459,13 @@ static void snap_story_frame(uint32_t frame_idx, const char *name) {
         render_cloud_rtt(&frame_buf[0], &c0, &g0);
         render_scene_rtt(&frame_buf[0], &c1, &g1);
         render_post_rtt(&frame_buf[0], &c2, &g2);
-        kick_screen_present(&frame_buf[0], 1, &c3);
+        kick_screen_present(&frame_buf[0], true, &c3);
         sh4der_pvrx_wait_idle();
         if (pvr_get_stats(&st) == 0) {
             g3 = (uint32_t)(st.rnd_last_time / 1000u);
         }
         hacc_hud_sample(&perf_hud, timer_us_gettime64(),
-                        c0 + c1 + c2 + c3, g0 + g1 + g2 + g3, 600u);
+                        c0 + c1 + c2 + c3, g0 + g1 + g2 + g3, FPS_X10_AT_60);
         vid_waitvbl();
     }
     vid_waitvbl();
@@ -1237,24 +1473,29 @@ static void snap_story_frame(uint32_t frame_idx, const char *name) {
 }
 #endif
 
-static int start_pressed(void) {
+/* True while START is held on the first controller. */
+static bool start_pressed(void) {
     maple_device_t *dev = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-    cont_state_t *st;
+    const cont_state_t *st;
 
     if (!dev) {
-        return 0;
+        return false;
     }
-    st = (cont_state_t *)maple_dev_status(dev);
+    st = (const cont_state_t *)maple_dev_status(dev);
     return st && ((st->buttons & CONT_START) != 0u);
 }
 
+/*
+ * Play the whole fight. Each frame the four passes are submitted, then the CPU builds the
+ * next frame while the chip is still drawing. START ends the demo early.
+ */
 static void run_20s_parallel_fight(void) {
     uint32_t cur = 0u;
     uint32_t f;
     uint64_t t_start;
     uint64_t t_end;
     uint32_t wall_us;
-    uint32_t fps_x10 = 600u;
+    uint32_t fps_x10 = FPS_X10_AT_60;
     uint32_t frames_done = 0u;
 
     sim_and_build_frame(0u, &frame_buf[0]);
@@ -1262,7 +1503,14 @@ static void run_20s_parallel_fight(void) {
 
     for (f = 0u; f < TOTAL_FRAMES; f++) {
         const uint32_t next = 1u - cur;
-        uint32_t c0 = 0u, g0 = 0u, c1 = 0u, g1 = 0u, c2 = 0u, g2 = 0u, c3 = 0u, g3 = 0u;
+        uint32_t c0 = 0u;
+        uint32_t g0 = 0u;
+        uint32_t c1 = 0u;
+        uint32_t g1 = 0u;
+        uint32_t c2 = 0u;
+        uint32_t g2 = 0u;
+        uint32_t c3 = 0u;
+        uint32_t g3 = 0u;
         pvr_stats_t st;
 
         if (start_pressed()) {
@@ -1271,9 +1519,9 @@ static void run_20s_parallel_fight(void) {
         render_cloud_rtt(&frame_buf[cur], &c0, &g0);
         render_scene_rtt(&frame_buf[cur], &c1, &g1);
         render_post_rtt(&frame_buf[cur], &c2, &g2);
-        kick_screen_present(&frame_buf[cur], 1, &c3);
+        kick_screen_present(&frame_buf[cur], true, &c3);
 
-        /* Run SH-4 fight physics + 3D cel projection IN PARALLEL with Pass 3. */
+        /* Build the next frame on the CPU while the chip draws this one. */
         if (f + 1u < TOTAL_FRAMES) {
             sim_and_build_frame(f + 1u, &frame_buf[next]);
         }
@@ -1296,12 +1544,13 @@ static void run_20s_parallel_fight(void) {
 
     t_end = timer_us_gettime64();
     wall_us = (uint32_t)(t_end - t_start);
-    fps_x10 = (wall_us > 0u)
-            ? (uint32_t)(((uint64_t)frames_done * 10000000ull) / wall_us)
-            : 0u;
+    fps_x10 = 0u;
+    if (wall_us > 0u) {
+        fps_x10 = (uint32_t)(((uint64_t)frames_done * 10000000ull) / wall_us);
+    }
     printf("LIVE FIGHT: frames=%lu wall_ms=%lu fps=%lu.%lu\n",
            (unsigned long)frames_done,
-           (unsigned long)(wall_us / 1000u),
+           (unsigned long)(wall_us / US_PER_MS),
            (unsigned long)(fps_x10 / 10u),
            (unsigned long)(fps_x10 % 10u));
 }

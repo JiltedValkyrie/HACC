@@ -19,9 +19,11 @@
 #include <sh4zam/shz_mem.h>
 #include <dc/asic.h>
 #include <arch/timer.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
+/* Size of the test tile, and of the render target with its two guard rows. */
 #define PROBE_W             32u
 #define PROBE_H             32u
 #define PROBE_RTT_H         34u
@@ -34,24 +36,35 @@
 #define PROBE_DMA_TIMEOUT   2000000u
 #define PROBE_KICK_TIMEOUT  200000u
 
+/* How many times each timed test repeats. */
 #define PROBE_RUNS_T1       1000u
 #define PROBE_RUNS_T3       100u
 #define PROBE_RUNS_T5       100u
 
+/* Framebuffer packing modes, colour clamp limits and the punch-through alpha reference. */
 #define PROBE_CFG2_565      0x00000001u
 #define PROBE_CFG2_4444     0x00000002u
 #define PROBE_CLAMP_OPEN_LO 0x00000000u
 #define PROBE_CLAMP_OPEN_HI 0xffffffffu
 #define PROBE_CLAMP_LO      0x00404040u
 #define PROBE_CLAMP_HI      0x00c0c0c0u
+#define PROBE_CLAMP_LO_U8   0x40u
+#define PROBE_CLAMP_HI_U8   0xc0u
 #define PROBE_PT_REF        128u
+#define PROBE_NO_PASS       999
+#define PROBE_NO_FAIL       (-1)
 
 #define PROBE_COL_WHITE     0xffffffffu
 #define PROBE_COL_GREEN565  0x07e0u
 #define PROBE_COL_BLUE565   0x001fu
 #define PROBE_COL_BLUE_ARGB 0xff0000f8u
 #define PROBE_COL_RED_RGB   0x00f80000u
+#define PROBE_COL_FILL_ARGB 0xff00fc00u
 #define PROBE_FILL_SENTINEL 0xaaaau
+
+/* Render address register: offset inside video memory, and the bit that selects it. */
+#define PROBE_VRAM_OFF_MASK 0x007fffffu
+#define PROBE_RENDER_BIT24  0x01000000u
 
 #define PROBE_SCREEN_TW     20u
 #define PROBE_SCREEN_TH     15u
@@ -84,6 +97,7 @@ static sh4der_tilecut_t cut;
 static asic_evt_handler_entry_t kick_prev;
 static volatile uint32_t kick_done;
 
+/* Integer square root, rounded down. Exact, so the palette reference matches the chip. */
 static uint32_t isqrt_u32(uint32_t v) {
     uint32_t res = 0u;
     uint32_t bit = 1u << 14;
@@ -103,6 +117,7 @@ static uint32_t isqrt_u32(uint32_t v) {
     return res;
 }
 
+/* Expand an RGB565 pixel to 8 bits a channel, the way the chip does. */
 static void unpack565(uint16_t px, uint32_t *r, uint32_t *g, uint32_t *b) {
     const uint32_t r5 = (px >> 11) & 31u;
     const uint32_t g6 = (px >> 5) & 63u;
@@ -113,16 +128,19 @@ static void unpack565(uint16_t px, uint32_t *r, uint32_t *g, uint32_t *b) {
     *b = (b5 << 3) | (b5 >> 2);
 }
 
+/* Pack 8-bit channels into RGB565 by dropping the low bits. */
 static uint16_t pack565(uint32_t r, uint32_t g, uint32_t b) {
     return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
 
+/* Chip multiply: a factor of 255 counts as 256, then the product shifts right by 8. */
 static uint32_t mul256(uint32_t c, uint32_t f) {
     const uint32_t k = (f == 255u) ? 256u : f;
 
     return (c * k) >> 8;
 }
 
+/* Chip add: the sum stops at 255. */
 static uint32_t add255(uint32_t a, uint32_t b) {
     const uint32_t s = a + b;
 
@@ -133,10 +151,18 @@ static uint32_t ch_abs_diff(uint32_t a, uint32_t b) {
     return (a > b) ? (a - b) : (b - a);
 }
 
+/* Largest difference between two RGB565 pixels on any one channel, in 8-bit steps. */
 static uint32_t max_rgb565_diff(uint16_t got, uint16_t want) {
-    uint32_t gr = 0u, gg = 0u, gb = 0u;
-    uint32_t wr = 0u, wg = 0u, wb = 0u;
-    uint32_t dr, dg, db, mx;
+    uint32_t gr = 0u;
+    uint32_t gg = 0u;
+    uint32_t gb = 0u;
+    uint32_t wr = 0u;
+    uint32_t wg = 0u;
+    uint32_t wb = 0u;
+    uint32_t dr;
+    uint32_t dg;
+    uint32_t db;
+    uint32_t mx;
 
     unpack565(got, &gr, &gg, &gb);
     unpack565(want, &wr, &wg, &wb);
@@ -147,6 +173,10 @@ static uint32_t max_rgb565_diff(uint16_t got, uint16_t want) {
     return (db > mx) ? db : mx;
 }
 
+/*
+ * Compare a read-back tile with its reference. Prints the first few pixels that differ and
+ * returns how many differ and the largest channel difference.
+ */
 static void check_565(const char *tag, const uint16_t *got, const uint16_t *want,
                       uint32_t *out_err, uint32_t *out_max_ch) {
     uint32_t i;
@@ -173,6 +203,7 @@ static void check_565(const char *tag, const uint16_t *got, const uint16_t *want
     *out_max_ch = max_ch;
 }
 
+/* Send one textured quad from (0, 0) to (w, h) at depth z through the store queue. */
 static void send_quad(const pvr_poly_hdr_t *hdr, float w, float h, float z, uint32_t argb) {
     uint32_t sq = sh4der_sqsend_begin();
 
@@ -184,6 +215,10 @@ static void send_quad(const pvr_poly_hdr_t *hdr, float w, float h, float z, uint
     sh4der_sqsend_end(sq);
 }
 
+/*
+ * Build a header for a textured tile-sized quad. The blend arguments apply to the
+ * translucent list; src_acc2 and dst_acc2 pick the second accumulation buffer.
+ */
 static void compile_txr_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list, int fmt, pvr_ptr_t tex,
                             pvr_blend_mode_t src, pvr_blend_mode_t dst,
                             bool src_acc2, bool dst_acc2, bool clamp) {
@@ -211,6 +246,7 @@ static void compile_txr_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list, int fmt, pvr_p
     pvr_poly_compile(hdr, &cxt);
 }
 
+/* Build a header for an untextured quad, with the same blend arguments. */
 static void compile_col_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list,
                             pvr_blend_mode_t src, pvr_blend_mode_t dst,
                             bool src_acc2, bool dst_acc2) {
@@ -230,6 +266,7 @@ static void compile_col_hdr(pvr_poly_hdr_t *hdr, pvr_list_t list,
     pvr_poly_compile(hdr, &cxt);
 }
 
+/* Fill the four colour textures and two index textures with patterns and upload them. */
 static void init_inputs(void) {
     uint32_t x;
     uint32_t y;
@@ -263,11 +300,13 @@ static void init_inputs(void) {
     pvr_txr_load_ex(idx1_ram, vram_idx1, PROBE_W, PROBE_H, PVR_TXRLOAD_8BPP);
 }
 
+/* Copy a render target from video memory to RAM. Returns 0 on success. */
 static int download_rtt(uint16_t *dst, pvr_ptr_t src, uint32_t bytes) {
     return sh4der_pvrx_vram_download(dst, src, bytes, SH4DER_PVRX_AREA_64,
                                      SH4DER_PVRX_END_POLL, PROBE_DMA_TIMEOUT);
 }
 
+/* T1: A * B + C in one scene, repeated to check that the result never drifts. */
 static void run_test1_fma(void) {
     pvr_poly_hdr_t h_a;
     pvr_poly_hdr_t h_b;
@@ -289,7 +328,15 @@ static void run_test1_fma(void) {
                     PVR_BLEND_ONE, PVR_BLEND_ONE, false, false, false);
 
     for (i = 0u; i < PROBE_PX; i++) {
-        uint32_t ar, ag, ab, br, bg, bb, cr, cg, cb;
+        uint32_t ar;
+        uint32_t ag;
+        uint32_t ab;
+        uint32_t br;
+        uint32_t bg;
+        uint32_t bb;
+        uint32_t cr;
+        uint32_t cg;
+        uint32_t cb;
 
         unpack565(tex_a_ram[i], &ar, &ag, &ab);
         unpack565(tex_b_ram[i], &br, &bg, &bb);
@@ -342,11 +389,13 @@ static void run_test1_fma(void) {
         }
     }
 
-    printf("T1 FMAx1000: exact_err=%lu max_ch_err=%lu drift_runs=%lu avg_rnd_us=%lu avg_dl_us=%lu\n",
+    printf("T1 FMAx1000: exact_err=%lu max_ch_err=%lu drift_runs=%lu "
+           "avg_rnd_us=%lu avg_dl_us=%lu\n",
            (unsigned long)exact_err, (unsigned long)max_ch, (unsigned long)drift_runs,
            (unsigned long)(rnd_us / PROBE_RUNS_T1), (unsigned long)(dl_us / PROBE_RUNS_T1));
 }
 
+/* Palette bank 0: square in red, square root in green, inverse in blue, step in alpha. */
 static uint32_t pal_bank0(uint32_t i) {
     const uint32_t r = (i * i) / 255u;
     const uint32_t g = isqrt_u32(i * 255u);
@@ -356,6 +405,7 @@ static uint32_t pal_bank0(uint32_t i) {
     return (a << 24) | (r << 16) | (g << 8) | b;
 }
 
+/* Palette bank 1: a scale in red, an inverted square in green, a half in blue. */
 static uint32_t pal_bank1(uint32_t i) {
     const uint32_t r = (i * 173u) >> 8;
     const uint32_t inv = 255u - i;
@@ -365,12 +415,15 @@ static uint32_t pal_bank1(uint32_t i) {
     return (255u << 24) | (r << 16) | (g << 8) | b;
 }
 
+/* T2: palette lookups as functions: one bank, two banks added, and an ARGB4444 target. */
 static void run_test2_palette(void) {
     pvr_poly_hdr_t h_p0;
     pvr_poly_hdr_t h_p1;
     uint32_t i;
-    uint32_t e2a = 0u, m2a = 0u;
-    uint32_t e2b = 0u, m2b = 0u;
+    uint32_t e2a = 0u;
+    uint32_t m2a = 0u;
+    uint32_t e2b = 0u;
+    uint32_t m2b = 0u;
     uint32_t e2c = 0u;
     const int fmt0 = PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_TWIDDLED | PVR_TXRFMT_8BPP_PAL(0);
     const int fmt1 = PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_TWIDDLED | PVR_TXRFMT_8BPP_PAL(1);
@@ -456,6 +509,7 @@ static void run_test2_palette(void) {
            (unsigned long)e2b, (unsigned long)m2b, (unsigned long)e2c);
 }
 
+/* T3: A * B + C * D in one scene, with C * D built in the second accumulation buffer. */
 static void run_test3_acc2(void) {
     pvr_poly_hdr_t h_a;
     pvr_poly_hdr_t h_b;
@@ -481,7 +535,18 @@ static void run_test3_acc2(void) {
     compile_col_hdr(&h_add, PVR_LIST_TR_POLY, PVR_BLEND_ONE, PVR_BLEND_ONE, true, false);
 
     for (i = 0u; i < PROBE_PX; i++) {
-        uint32_t ar, ag, ab, br, bg, bb, cr, cg, cb, dr, dg, db;
+        uint32_t ar;
+        uint32_t ag;
+        uint32_t ab;
+        uint32_t br;
+        uint32_t bg;
+        uint32_t bb;
+        uint32_t cr;
+        uint32_t cg;
+        uint32_t cb;
+        uint32_t dr;
+        uint32_t dg;
+        uint32_t db;
 
         unpack565(tex_a_ram[i], &ar, &ag, &ab);
         unpack565(tex_b_ram[i], &br, &bg, &bb);
@@ -535,13 +600,14 @@ static void run_test3_acc2(void) {
            (unsigned long)(rnd_us / PROBE_RUNS_T3));
 }
 
+/* T4: the punch-through alpha threshold, then the colour clamp in normal and swapped order. */
 static void run_test4_pt_and_clamp(void) {
     pvr_poly_hdr_t h_op_blue;
     pvr_poly_hdr_t h_pt;
     pvr_poly_hdr_t h_clamp;
     uint32_t i;
-    int low_pass = 999;
-    int high_fail = -1;
+    int low_pass = PROBE_NO_PASS;
+    int high_fail = PROBE_NO_FAIL;
     uint32_t pt_err = 0u;
     uint32_t clamp_err = 0u;
     const int fmt0 = PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_TWIDDLED | PVR_TXRFMT_8BPP_PAL(0);
@@ -605,11 +671,11 @@ static void run_test4_pt_and_clamp(void) {
     for (i = 0u; i < PROBE_PX; i++) {
         uint32_t v = idx0_ram[i];
 
-        if (v < 0x40u) {
-            v = 0x40u;
+        if (v < PROBE_CLAMP_LO_U8) {
+            v = PROBE_CLAMP_LO_U8;
         }
-        if (v > 0xc0u) {
-            v = 0xc0u;
+        if (v > PROBE_CLAMP_HI_U8) {
+            v = PROBE_CLAMP_HI_U8;
         }
         if (rb0[i] != pack565(v, v, v)) {
             clamp_err++;
@@ -639,6 +705,7 @@ static void run_test4_pt_and_clamp(void) {
            (unsigned long)(((rb1[0xff] >> 11) & 31u) << 3));
 }
 
+/* Render-done interrupt: pass it to the handler that was there before, then count it. */
 static void kick_evt_handler(uint32_t code, void *data) {
     (void)data;
     if (kick_prev.hdl) {
@@ -647,6 +714,10 @@ static void kick_evt_handler(uint32_t code, void *data) {
     kick_done++;
 }
 
+/*
+ * T5: time a one-tile render, then start a second render of the same scene into another
+ * target without sending the geometry again.
+ */
 static void run_test5_tilecut_and_multikick(void) {
     pvr_poly_hdr_t h_col;
     pvr_poly_hdr_t h_pal;
@@ -678,7 +749,7 @@ static void run_test5_tilecut_and_multikick(void) {
     pvr_scene_begin_rtt(rtt_a, PROBE_W, PROBE_H, PROBE_W);
     sh4der_pvrx_scene_begun();
     pvr_list_begin(PVR_LIST_OP_POLY);
-    send_quad(&h_col, (float)PROBE_W, (float)PROBE_H, 1.0f, 0xff00fc00u);
+    send_quad(&h_col, (float)PROBE_W, (float)PROBE_H, 1.0f, PROBE_COL_FILL_ARGB);
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
     sh4der_pvrx_wait_idle();
@@ -699,7 +770,7 @@ static void run_test5_tilecut_and_multikick(void) {
         pvr_scene_begin_rtt(rtt_a, PROBE_W, PROBE_H, PROBE_W);
         sh4der_pvrx_scene_begun();
         pvr_list_begin(PVR_LIST_OP_POLY);
-        send_quad(&h_col, (float)PROBE_W, (float)PROBE_H, 1.0f, 0xff00fc00u);
+        send_quad(&h_col, (float)PROBE_W, (float)PROBE_H, 1.0f, PROBE_COL_FILL_ARGB);
         pvr_list_finish();
         sh4der_pvrx_scene_finish();
         sh4der_pvrx_wait_idle();
@@ -745,8 +816,10 @@ static void run_test5_tilecut_and_multikick(void) {
     }
     sh4der_pvrx_txr_clear(rtt_b, PROBE_RTT_ALLOC);
     (void)*(const volatile uint32_t *)rtt_b;
-    PVR_SET(PVR_RENDER_ADDR, (((uint32_t)rtt_b) & 0x007fffffu) | 0x01000000u);
-    PVR_SET(PVR_RENDER_ADDR_2, (((uint32_t)rtt_b) & 0x007fffffu) | 0x01000000u);
+    PVR_SET(PVR_RENDER_ADDR,
+            (((uint32_t)rtt_b) & PROBE_VRAM_OFF_MASK) | PROBE_RENDER_BIT24);
+    PVR_SET(PVR_RENDER_ADDR_2,
+            (((uint32_t)rtt_b) & PROBE_VRAM_OFF_MASK) | PROBE_RENDER_BIT24);
     PVR_SET(PVR_RENDER_MODULO, rm);
 
     before = kick_done;
@@ -778,6 +851,7 @@ static void run_test5_tilecut_and_multikick(void) {
            (unsigned long)vb, (unsigned long)tm);
 }
 
+/* Run the five tests, print the error counters, then shut the PVR down and return. */
 int main(void) {
     pvr_init_params_t params = {
         { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16 },

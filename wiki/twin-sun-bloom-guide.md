@@ -16,7 +16,7 @@ Recommended hardware settings and pipeline guide for achieving a **Twin Sun Late
 
 ## Pipeline Architecture (6 PVR Passes + Parallel SH-4)
 
-The effect runs `examples/tatooine_bloom_640/main.c` + `include/hacc/effects/bloom_wide.h` using five compact tilecut RTT passes to gather wide multi-octave bloom and one native `640 x 480` final pass:
+The effect runs `examples/tatooine_bloom_640/main.c` + `include/hacc/effects/post/bloom_wide.h` using five compact tilecut RTT passes to gather wide multi-octave bloom and one native `640 x 480` final pass:
 
 | Pass | Resolution (`Tex Stride`) | Role | Measured `Holly 2.42` GPU |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ The effect runs `examples/tatooine_bloom_640/main.c` + `include/hacc/effects/blo
 
 ## Recommended Settings
 
-### 1. Multi-Octave HACC Bloom (`include/hacc/effects/bloom_wide.h`)
+### 1. Multi-Octave HACC Bloom (`include/hacc/effects/post/bloom_wide.h`)
 
 - **Tileable active UV bounds (`hacc_bloom_wide_init`):** `umax = w / tw`, `vmax = h / th`, tap spacing `du = 0.75f / tw`, `dv = 0.75f / th`.
 - **Symmetric 5-tap blur (`hacc_bloom_wide_blur1` .. `_blur3`):**
