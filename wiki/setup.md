@@ -88,9 +88,10 @@ On Windows, use the **MSYS2 MINGW64** shell. Replace the two paths with your own
 | `make fight` | `build/hacc_anime_fight_60fps.elf` (`examples/anime_fight_60fps`) |
 | `make heavenly` | `build/hacc_heavenly_warrior_60fps.elf` (`examples/heavenly_warrior_60fps`) |
 | `make tatooine` | `build/hacc_tatooine_640.elf` (`examples/tatooine_bloom_640`) |
-| `make probes` | `build/probe01_alu_proof.elf`, `probe02_shader_doors.elf`, `probe03_shader_vm.elf`, `probe04_alu_extended.elf`, `probe05_impulse_engine.elf` |
-| `make all` | All nine ELF files above |
-| `make demo-shot`, `fight-shot`, `heavenly-shot`, `tatooine-shot` | The same demo built to save screenshots to your PC and quit. The file name ends in `_shot.elf`. Not part of `all` |
+| `make pbr` | `build/hacc_pbr_materials.elf`, the surface materials demo (`examples/pbr_materials`) |
+| `make probes` | `build/probe01_alu_proof.elf`, `probe02_shader_doors.elf`, `probe03_shader_vm.elf`, `probe04_alu_extended.elf`, `probe05_impulse_engine.elf`, `probe06_shadow_map.elf`, `probe07_modvol_light.elf`, `probe08_parallax_shells.elf`, `probe09_bump_layers.elf`, `probe10_ppv_palette.elf` |
+| `make all` | All 15 ELF files above |
+| `make demo-shot`, `fight-shot`, `heavenly-shot`, `tatooine-shot`, `pbr-shot` | The same demo built to save screenshots to your PC and quit. The file name ends in `_shot.elf`. Not part of `all` |
 | `make deps` | The three libraries |
 | `make test-host` | The PC tests from section 1 |
 | `make check-forbidden` | The forbidden-call check by itself |

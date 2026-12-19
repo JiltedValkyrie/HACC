@@ -22,6 +22,7 @@ TATOOINE_SHOT_PREFIX ?= $(SHOT_DIR)/tatooine-
 DEMO_SHOT_PREFIX     ?= $(SHOT_DIR)/shader_demo-
 FIGHT_SHOT_PREFIX    ?= $(SHOT_DIR)/anime_fight-
 HEAVENLY_SHOT_PREFIX ?= $(SHOT_DIR)/heavenly-
+PBR_SHOT_PREFIX      ?= $(SHOT_DIR)/pbr-
 
 CFLAGS  = -O2 -Wall -Wextra -Iinclude \
           -I$(SH4DER_PVR_DIR)/include \
@@ -41,7 +42,10 @@ TATOOINE_SHOT_ELF = $(OUT_DIR)/hacc_tatooine_640_shot.elf
 DEMO_SHOT_ELF     = $(OUT_DIR)/hacc_demo_60fps_shot.elf
 FIGHT_SHOT_ELF    = $(OUT_DIR)/hacc_anime_fight_60fps_shot.elf
 HEAVENLY_SHOT_ELF = $(OUT_DIR)/hacc_heavenly_warrior_60fps_shot.elf
-PROBE01_ELF  = $(OUT_DIR)/probe01_alu_proof.elf
+PBR_HDR      = $(OUT_DIR)/pbr_baked.h
+PBR_ELF      = $(OUT_DIR)/hacc_pbr_materials.elf
+PBR_SHOT_ELF = $(OUT_DIR)/hacc_pbr_materials_shot.elf
+PROBE01_ELF = $(OUT_DIR)/probe01_alu_proof.elf
 PROBE02_ELF  = $(OUT_DIR)/probe02_shader_doors.elf
 PROBE03_ELF  = $(OUT_DIR)/probe03_shader_vm.elf
 PROBE04_ELF  = $(OUT_DIR)/probe04_alu_extended.elf
@@ -49,17 +53,21 @@ PROBE05_ELF  = $(OUT_DIR)/probe05_impulse_engine.elf
 PROBE06_ELF  = $(OUT_DIR)/probe06_shadow_map.elf
 PROBE07_ELF  = $(OUT_DIR)/probe07_modvol_light.elf
 PROBE08_ELF  = $(OUT_DIR)/probe08_parallax_shells.elf
+PROBE09_ELF  = $(OUT_DIR)/probe09_bump_layers.elf
+PROBE10_ELF  = $(OUT_DIR)/probe10_ppv_palette.elf
 PROBE06_SHOT_ELF = $(OUT_DIR)/probe06_shadow_map_shot.elf
 PROBE07_SHOT_ELF = $(OUT_DIR)/probe07_modvol_light_shot.elf
 PROBE08_SHOT_ELF = $(OUT_DIR)/probe08_parallax_shells_shot.elf
+PROBE09_SHOT_ELF = $(OUT_DIR)/probe09_bump_layers_shot.elf
+PROBE10_SHOT_ELF = $(OUT_DIR)/probe10_ppv_palette_shot.elf
 PROBE_SHOT_FLAGS = $(CFLAGS) -I$(NETLOAD_DIR)
 PROBE_SHOT_LIBS  = $(NETLOAD_DIR)/sh4der_netload.c $(LIBS)
 HOST_TEST   = $(OUT_DIR)/test_hacc_asm
 
 .PHONY: all demo fight heavenly tatooine tatooine-shot demo-shot fight-shot heavenly-shot probes deps check-deps \
-        probes-shot check-forbidden test-host clean
+        probes-shot check-forbidden test-host clean pbr pbr-shot
 
-all: demo fight heavenly tatooine probes
+all: demo fight heavenly tatooine pbr probes
 
 deps:
 	sh tools/fetch_deps.sh "$(DEPS_DIR)"
@@ -89,11 +97,18 @@ fight-shot: $(FIGHT_SHOT_ELF)
 
 heavenly-shot: $(HEAVENLY_SHOT_ELF)
 
-probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF) $(PROBE05_ELF) \
-        $(PROBE06_ELF) $(PROBE07_ELF) $(PROBE08_ELF)
+# The materials demo: brick, dry stone, ground, wood and paint on three turning objects.
+pbr: $(PBR_ELF)
 
-# Probes 06 to 08 built to also save screenshots. Not part of "all".
-probes-shot: $(PROBE06_SHOT_ELF) $(PROBE07_SHOT_ELF) $(PROBE08_SHOT_ELF)
+# The materials demo built to save one screenshot of each material set and quit. Not part of "all".
+pbr-shot: $(PBR_SHOT_ELF)
+
+probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF) $(PROBE05_ELF) \
+        $(PROBE06_ELF) $(PROBE07_ELF) $(PROBE08_ELF) $(PROBE09_ELF) $(PROBE10_ELF)
+
+# Probes 06 to 10 built to also save screenshots. Not part of "all".
+probes-shot: $(PROBE06_SHOT_ELF) $(PROBE07_SHOT_ELF) $(PROBE08_SHOT_ELF) $(PROBE09_SHOT_ELF) \
+             $(PROBE10_SHOT_ELF)
 
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
@@ -127,6 +142,17 @@ $(FIGHT_SHOT_ELF): examples/anime_fight_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) c
 $(HEAVENLY_SHOT_ELF): examples/heavenly_warrior_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) -I$(NETLOAD_DIR) 		'-DHACC_NETSHOT_PREFIX="$(HEAVENLY_SHOT_PREFIX)"' 		examples/heavenly_warrior_60fps/main.c $(NETLOAD_DIR)/sh4der_netload.c $(LIBS) -o $@
 
+$(PBR_HDR): tools/bake_pbr.py | $(OUT_DIR)
+	$(PYTHON) tools/bake_pbr.py --albedo rgb565 --out $@
+
+$(PBR_ELF): examples/pbr_materials/main.c $(PBR_HDR) $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) -I$(OUT_DIR) examples/pbr_materials/main.c $(LIBS) -o $@
+
+$(PBR_SHOT_ELF): examples/pbr_materials/main.c $(PBR_HDR) $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) -I$(OUT_DIR) -I$(NETLOAD_DIR) \
+		'-DHACC_NETSHOT_PREFIX="$(PBR_SHOT_PREFIX)"' \
+		examples/pbr_materials/main.c $(NETLOAD_DIR)/sh4der_netload.c $(LIBS) -o $@
+
 $(PROBE01_ELF): probes/01_alu_proof/main.c | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/01_alu_proof/main.c $(LIBS) -o $@
 
@@ -150,6 +176,20 @@ $(PROBE07_ELF): probes/07_modvol_light/main.c $(HACC_HDRS) | $(OUT_DIR) check-de
 
 $(PROBE08_ELF): probes/08_parallax_shells/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/08_parallax_shells/main.c $(LIBS) -o $@
+
+$(PROBE09_ELF): probes/09_bump_layers/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) probes/09_bump_layers/main.c $(LIBS) -o $@
+
+$(PROBE09_SHOT_ELF): probes/09_bump_layers/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(PROBE_SHOT_FLAGS) '-DHACC_NETSHOT_PREFIX="$(SHOT_DIR)/probe09-"' \
+		probes/09_bump_layers/main.c $(PROBE_SHOT_LIBS) -o $@
+
+$(PROBE10_ELF): probes/10_ppv_palette/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) probes/10_ppv_palette/main.c $(LIBS) -o $@
+
+$(PROBE10_SHOT_ELF): probes/10_ppv_palette/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(PROBE_SHOT_FLAGS) '-DHACC_NETSHOT_PREFIX="$(SHOT_DIR)/probe10-"' \
+		probes/10_ppv_palette/main.c $(PROBE_SHOT_LIBS) -o $@
 
 $(PROBE06_SHOT_ELF): probes/06_shadow_map/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(PROBE_SHOT_FLAGS) '-DHACC_NETSHOT_PREFIX="$(SHOT_DIR)/probe06-"' \

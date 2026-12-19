@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include "../core/types.h"
 #include "../core/sq.h"
+#include "layer_depth.h"
 
 /* Largest value of one 8-bit colour channel. */
 #define HACC_ALU_CHANNEL_MAX  255u
@@ -60,14 +61,17 @@ typedef struct hacc_alu {
     pvr_poly_hdr_t hdr_alpha_acc2_lerp_r0;
 } hacc_alu_t;
 
-/* Compile every header in a. Call once at load time, after pvr_init. */
-static inline void hacc_alu_init(hacc_alu_t *a) {
+/*
+ * Compile every header in a with the depth settings in depth: screen layers or surface
+ * layers (see layer_depth.h). The blend modes are the same either way; only the depth test differs.
+ * Call once at load time, after pvr_init.
+ */
+static inline void hacc_alu_init_depth(hacc_alu_t *a, const hacc_layer_depth_t *depth) {
     pvr_poly_cxt_t cxt;
 
     pvr_poly_cxt_col(&cxt, PVR_LIST_TR_POLY);
     cxt.gen.culling = PVR_CULLING_NONE;
-    cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-    cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+    hacc_layer_depth_apply(&cxt, depth, false);
 
     cxt.blend.src = PVR_BLEND_INVDESTCOLOR;
     cxt.blend.dst = PVR_BLEND_ZERO;
@@ -118,6 +122,13 @@ static inline void hacc_alu_init(hacc_alu_t *a) {
     cxt.blend.src_enable = true;
     cxt.blend.dst_enable = false;
     pvr_poly_compile(&a->hdr_alpha_acc2_lerp_r0, &cxt);
+}
+
+/* Compile every header in a for screen layers. Call once at load time, after pvr_init. */
+static inline void hacc_alu_init(hacc_alu_t *a) {
+    const hacc_layer_depth_t depth = HACC_LAYER_DEPTH_SCREEN_INIT;
+
+    hacc_alu_init_depth(a, &depth);
 }
 
 /*

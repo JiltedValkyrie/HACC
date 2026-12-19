@@ -63,6 +63,25 @@ The 3D models and textures in this scene are by **[rajafauzan on CGTrader](https
 
 The settings behind this scene are explained in the [Twin Sun Late Evening Sand Planet Bloom guide](twin-sun-bloom-guide.md).
 
+## Surface materials (`examples/pbr_materials/main.c`)
+
+A cube, a sphere and a crate with rounded edges turn slowly under one light. Each object wears one of five materials: brick, stone, ground, wood, or a painted surface with round dimples. Every material is a list of layers drawn over the object's own triangles, and the bumps are lit for each pixel by the chip's bump mapping, so they brighten and darken as the object turns ([Surface Materials](pbr-materials.md)). The scene is drawn directly at `640 x 480` with `128 x 128` textures. The bar at the bottom left names the set of three materials on screen, from the left object to the right one. The bar at the bottom right lists the buttons: `A:NEXT  B:LIGHT  START:END`.
+
+| `SET 1/5 BRICK STONE GROUND` | `SET 2/5 STONE GROUND WOOD` |
+| :---: | :---: |
+| ![Surface materials, brick, stone and ground](../docs/media/hacc-pbr-brick-stone-ground.png) | ![Surface materials, stone, ground and wood](../docs/media/hacc-pbr-stone-ground-wood.png) |
+| A brick cube, a stone sphere and a ground crate. On screen: `CPU 1.4ms  GPU 7.2ms`, `RAM 1.1/16M  VRAM 3.9/8M  60FPS`. | A stone cube, a ground sphere and a wooden crate. On screen: `CPU 1.4ms  GPU 7.0ms`, `RAM 1.7/16M  VRAM 3.9/8M  60FPS`. |
+
+| `SET 3/5 GROUND WOOD PAINT` | `SET 4/5 WOOD PAINT BRICK` |
+| :---: | :---: |
+| ![Surface materials, ground, wood and paint](../docs/media/hacc-pbr-ground-wood-paint.png) | ![Surface materials, wood, paint and brick](../docs/media/hacc-pbr-wood-paint-brick.png) |
+| A ground cube, a wooden sphere and a painted crate. The paint is one flat orange-red colour; the dimples are a small bump texture repeated across each face. On screen: `CPU 1.3ms  GPU 6.6ms`, `RAM 1.7/16M  VRAM 3.9/8M  60FPS`. | A wooden cube, a painted sphere and a brick crate. On screen: `CPU 1.3ms  GPU 6.1ms`, `RAM 1.7/16M  VRAM 3.9/8M  60FPS`. |
+
+| `SET 5/5 PAINT BRICK STONE` |
+| :---: |
+| ![Surface materials, paint, brick and stone](../docs/media/hacc-pbr-paint-brick-stone.png) |
+| A painted cube, a brick sphere and a stone crate. On screen: `CPU 1.3ms  GPU 6.0ms`, `RAM 1.7/16M  VRAM 3.9/8M  60FPS`. |
+
 ## How the pictures are taken
 
 Each demo has a second build that draws a few fixed frames, saves each one to a file on the PC and then returns to the loader. The files travel over the same network link that loaded the program (dcload-ip).
@@ -73,6 +92,7 @@ Each demo has a second build that draws a few fixed frames, saves each one to a 
 | Anime fight | `make fight-shot` | `hacc_anime_fight_60fps_shot.elf` | `anime_fight-` | `fight-clash`, `fight-clouds`, `fight-punch`, `fight-knockback` |
 | Heavenly warrior | `make heavenly-shot` | `hacc_heavenly_warrior_60fps_shot.elf` | `heavenly-` | `act1_hero`, `act2_combat`, `act3_clouds` |
 | Twin Sun sand planet | `make tatooine-shot` | `hacc_tatooine_640_shot.elf` | `tatooine-` | `raw`, `bloom` |
+| Surface materials | `make pbr-shot` | `hacc_pbr_materials_shot.elf` | `pbr-` | `brick-stone-ground`, `stone-ground-wood`, `ground-wood-paint`, `wood-paint-brick`, `paint-brick-stone` |
 
 1. Pick a folder on your PC and create it. Build the target with `SHOT_DIR` set to that folder as the console sees it, which is a path starting with `/pc/`: for example `make demo-shot SHOT_DIR=/pc/path/to/folder`. The default `SHOT_DIR` in the `Makefile` is a folder on one particular PC, so always set your own.
 2. Send the `_shot.elf` file to the console with `dc-tool-ip`, started from the drive that the `/pc/` path points into. The [Setup](setup.md) page covers sending a program.

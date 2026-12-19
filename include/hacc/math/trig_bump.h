@@ -1,5 +1,5 @@
 /*
- * HACC Math: Holly bump mapping (K1, K2, K3, Q) specular trig ALU (point-filter only).
+ * HACC Math: Holly bump mapping (K1, K2, K3, Q) light word, bump texels and bump headers.
  *
  * File: include/hacc/math/trig_bump.h
  * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
@@ -8,9 +8,11 @@
 #ifndef HACC_MATH_TRIG_BUMP_H
 #define HACC_MATH_TRIG_BUMP_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "../core/types.h"
 #include "../core/sq.h"
+#include "layer_depth.h"
 
 /*
  * Pack the four bump parameters into the offset colour of a bump-mapped polygon. For a
@@ -32,28 +34,132 @@ static inline uint16_t hacc_bump_pack_texel(uint8_t elev_s, uint8_t azim_r) {
 #ifdef _arch_dreamcast
 #include <kos.h>
 
+/* What a translucent bump layer does with the level the chip works out for each pixel. */
+typedef enum hacc_bump_blend {
+    /* KallistiOS's default blend for the list. */
+    HACC_BUMP_BLEND_DEFAULT = 0,
+    /* R0 = R0 * level. */
+    HACC_BUMP_BLEND_MUL_R0,
+    /* R0 = clamp(R0 + level). */
+    HACC_BUMP_BLEND_ADD_R0,
+    /*
+     * R0 = vertex colour * level: the layer replaces what is in R0 with a flat colour lit by
+     * the bump texture. The chip takes the level as the layer's alpha here, and on the
+     * console the result is within 1 step of 255 of colour * level in each channel.
+     */
+    HACC_BUMP_BLEND_TINT_LIT
+} hacc_bump_blend_t;
+
 /*
- * Compile a header for the non-twiddled bump texture bump_tex (tw x th). Filtering is always
- * off: a non-twiddled bump texture with bilinear filtering hangs Holly 2.42.
+ * The settings hacc_bump_compile_hdr_opts takes besides the texture itself.
+ *   twiddled  true when the bump texture is stored twiddled
+ *   filter    KallistiOS texture filter. A texture that is not twiddled only takes
+ *             PVR_FILTER_NONE
+ *   uv_clamp  KallistiOS clamp setting; PVR_UVCLAMP_NONE lets the texture tile
+ *   culling   KallistiOS culling mode
+ *   depth     the depth settings: screen layers or surface layers (see layer_depth.h).
+ *             They apply in the translucent list; an opaque bump layer always keeps
+ *             KallistiOS's own test, which is depth-tested and writes depth
+ *   blend     what a translucent layer does with the level; ignored in the opaque list
+ */
+typedef struct hacc_bump_hdr_opts {
+    bool               twiddled;
+    int                filter;
+    int                uv_clamp;
+    int                culling;
+    hacc_layer_depth_t depth;
+    hacc_bump_blend_t  blend;
+} hacc_bump_hdr_opts_t;
+
+/*
+ * Set how a translucent bump layer blends. The multiply and the add keep the decal texture
+ * mode, in which a black vertex colour leaves the level as the layer's colour. The tinted
+ * lit blend uses the modulate mode instead: the layer's colour is then the vertex colour and
+ * its alpha is the level, and blending by source alpha gives colour * level.
+ */
+static inline void hacc_bump_apply_blend_(pvr_poly_cxt_t *cxt, hacc_bump_blend_t blend) {
+    cxt->blend.src_enable = false;
+    cxt->blend.dst_enable = false;
+    switch (blend) {
+    case HACC_BUMP_BLEND_MUL_R0:
+        cxt->blend.src = PVR_BLEND_ZERO;
+        cxt->blend.dst = PVR_BLEND_DESTCOLOR;
+        break;
+    case HACC_BUMP_BLEND_ADD_R0:
+        cxt->blend.src = PVR_BLEND_ONE;
+        cxt->blend.dst = PVR_BLEND_ONE;
+        break;
+    case HACC_BUMP_BLEND_TINT_LIT:
+        cxt->txr.env = PVR_TXRENV_MODULATE;
+        cxt->gen.alpha = PVR_ALPHA_ENABLE;
+        cxt->txr.alpha = PVR_TXRALPHA_ENABLE;
+        cxt->blend.src = PVR_BLEND_SRCALPHA;
+        cxt->blend.dst = PVR_BLEND_ZERO;
+        break;
+    default:
+        break;
+    }
+}
+
+/*
+ * Compile a header for the bump texture bump_tex (tw x th) in list. The header sets the
+ * offset bit, so every vertex drawn with it must carry a light word from
+ * hacc_bump_pack_oargb in its offset colour. Its colour must be black, except under
+ * HACC_BUMP_BLEND_TINT_LIT, where it is the layer's colour with an alpha of 255.
+ *
+ * Returns false and compiles nothing when the texture is not twiddled and filter is not
+ * PVR_FILTER_NONE: that combination hangs Holly 2.42.
+ */
+static inline bool hacc_bump_compile_hdr_opts(pvr_poly_hdr_t *hdr,
+                                              pvr_list_t list,
+                                              int tw,
+                                              int th,
+                                              pvr_ptr_t bump_tex,
+                                              const hacc_bump_hdr_opts_t *opts) {
+    pvr_poly_cxt_t cxt;
+    int fmt = PVR_TXRFMT_BUMP | PVR_TXRFMT_TWIDDLED;
+
+    if (!opts->twiddled) {
+        if (opts->filter != PVR_FILTER_NONE) {
+            return false;
+        }
+        fmt = PVR_TXRFMT_BUMP | PVR_TXRFMT_NONTWIDDLED;
+    }
+    pvr_poly_cxt_txr(&cxt, list, fmt, tw, th, bump_tex, opts->filter);
+    cxt.gen.culling = opts->culling;
+    cxt.gen.specular = true;
+    cxt.txr.env = PVR_TXRENV_DECAL;
+    cxt.txr.uv_clamp = opts->uv_clamp;
+    if (list == PVR_LIST_TR_POLY) {
+        hacc_layer_depth_apply(&cxt, &opts->depth, false);
+    }
+    if (list == PVR_LIST_TR_POLY && opts->blend != HACC_BUMP_BLEND_DEFAULT) {
+        hacc_bump_apply_blend_(&cxt, opts->blend);
+    }
+    pvr_poly_compile(hdr, &cxt);
+    return true;
+}
+
+/*
+ * Compile a screen-layer header for the non-twiddled bump texture bump_tex (tw x th).
+ * Filtering is always off: a non-twiddled bump texture with bilinear filtering hangs
+ * Holly 2.42.
  */
 static inline void hacc_bump_compile_hdr(pvr_poly_hdr_t *hdr,
                                          pvr_list_t list,
                                          int tw,
                                          int th,
                                          pvr_ptr_t bump_tex) {
-    pvr_poly_cxt_t cxt;
-    const int fmt = PVR_TXRFMT_BUMP | PVR_TXRFMT_NONTWIDDLED;
+    const hacc_bump_hdr_opts_t opts = {
+        false,
+        PVR_FILTER_NONE,
+        PVR_UVCLAMP_UV,
+        PVR_CULLING_NONE,
+        HACC_LAYER_DEPTH_SCREEN_INIT,
+        HACC_BUMP_BLEND_DEFAULT
+    };
 
-    pvr_poly_cxt_txr(&cxt, list, fmt, tw, th, bump_tex, PVR_FILTER_NONE);
-    cxt.gen.culling = PVR_CULLING_NONE;
-    cxt.gen.specular = true;
-    cxt.txr.env = PVR_TXRENV_DECAL;
-    cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
-    if (list == PVR_LIST_TR_POLY) {
-        cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-        cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
-    }
-    pvr_poly_compile(hdr, &cxt);
+    (void)hacc_bump_compile_hdr_opts(hdr, list, tw, th, bump_tex, &opts);
 }
 
 /*

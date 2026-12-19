@@ -14,6 +14,9 @@ Every number on this page was measured directly on retail Sega Dreamcast hardwar
 | 5 | Commit `ca82ae1` | One run. The program has changed since: sand, shadows and mist are projected through the transform matrix, and the sand and ridge headers store strips six triangles at a time. Treat every timing row in section 5 as the figure for that older build |
 | 6 | The build of 2026-12-18, just before commit `727f6fd` | Two runs of the screenshot build |
 | 7 | The build of 2026-12-18, just before commit `727f6fd` | One run |
+| 8 | The build of 2026-12-18 with the surface materials, textures at `128 x 128` | One run of the screenshot build (`make pbr-shot`) |
+| 9 to 11 | The build of 2026-12-18 with the surface materials | One run of each probe |
+| 12 | The build of 2026-12-18 with the surface materials, compiled with `HACC_P09_NO_BILINEAR` defined, which leaves out the bilinear-filtered scenes | One run |
 
 Where two runs gave different values, a table shows both, lowest first.
 
@@ -46,6 +49,11 @@ Where two runs gave different values, a table shows both, lowest first.
 | 5 | `make tatooine-shot` | `build/hacc_tatooine_640_shot.elf` | `CAL RAW_640: ...`, `CAL BLOOM_640: ...`, `RUN BLOOM_640: ...` |
 | 6 | `make heavenly-shot` | `build/hacc_heavenly_warrior_60fps_shot.elf` | `HEAVENLY VOL BAKE: ...`, `HEAVENLY CAL: ...`, three `HEAVENLY SHOT: ...` lines |
 | 7 | `make probes` | `build/probe05_impulse_engine.elf` | `I1` to `I5` |
+| 8 | `make pbr-shot` | `build/hacc_pbr_materials_shot.elf` | `VRAM: ...`, five `TIMING <set>: ...` lines, `LIGHT WORDS: ...` |
+| 9 | `make probes` | `build/probe06_shadow_map.elf` | `S1` to `S4` |
+| 10 | `make probes` | `build/probe07_modvol_light.elf` | `R0`, `R1`, `A1` to `A3`, `B1`, `B2` |
+| 11 | `make probes` | `build/probe08_parallax_shells.elf` | `A PT_THRESHOLDS`, `B SHELLS16` |
+| 12 | `make probes` | `build/probe09_bump_layers.elf` | `P1` to `P4`, `P6`, `P7` |
 
 The section 5 build runs for 30 seconds, saves two screenshots through dcload and quits. `make tatooine` builds the interactive version, which prints the two `CAL` lines but not the `RUN` line.
 
@@ -198,3 +206,105 @@ What the labels in the printed results mean:
 | `us/kick` | Microseconds for one kick |
 
 The routines for kicks and extra registers are in [`include/hacc/core/`](../include/hacc/core/).
+
+## 8. Surface Materials, `640 x 480` (`examples/pbr_materials/main.c`)
+
+A cube, a sphere and a rounded crate, each drawn in one of five materials: brick, stone, ground, wood and a painted surface. A material is a list of layers drawn over the object's own triangles, with the bumps lit for each pixel by the chip's bump mapping. The scene is drawn in one pass straight to the `640 x 480` screen. [Surface Materials](pbr-materials.md) explains the layers.
+
+Measured in one run of the screenshot build, which ended with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 48`, `skipped_draws=0` and a clean exit to `dcload-ip`. The build shows five sets of three materials, named from the left object to the right one, and prints one `TIMING` line for each:
+
+| Set | Printed as | SH-4 CPU for a frame | Of that, light values | PVR2 GPU for a frame |
+| --- | --- | --- | --- | --- |
+| Brick, stone, ground | `brick-stone-ground` | `1411 us` | `860 us` | `7122 us` |
+| Stone, ground, wood | `stone-ground-wood` | `1378 us` | `861 us` | `6904 us` |
+| Ground, wood, paint | `ground-wood-paint` | `1269 us` | `861 us` | `6523 us` |
+| Wood, paint, brick | `wood-paint-brick` | `1257 us` | `860 us` | `5992 us` |
+| Paint, brick, stone | `paint-brick-stone` | `1255 us` | `861 us` | `5823 us` |
+
+The light values column is the time the SH-4 spends working out one light value for every triangle of the three objects ([`hybrid/bump_light_word.h`](../include/hacc/hybrid/bump_light_word.h)). The program prints `LIGHT WORDS: 936 a frame`.
+
+| Memory | Printed as | Bytes |
+| --- | --- | --- |
+| Video memory held by the textures of all five materials at `128 x 128` | `materials` | `336000` |
+| Video memory still free after loading them | `free` | `4185320` |
+| RAM held by the vertex data kept ready for the chip | `stream_ram` | `360576` |
+
+No frame rate is recorded for this demo, because the screenshot build does not print one. The `60FPS` on the [screenshots](screenshots.md) is the figure the performance display showed.
+
+## 9. Shadow Map Checks (`probes/06_shadow_map/main.c`)
+
+Probe 06 checks the chip features a sun shadow map needs. A shadow map is a picture of the scene drawn from the light, in which each pixel stores how far the nearest surface is from the light. Here the distance is one of `64` depth codes, stored as a shade of grey that comes from a ramp texture. The tests draw into small textures and a `32 x 32` screen tile and read the pixels back.
+
+Measured in one run, which ended with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 20` and a clean exit to `dcload-ip`. A test whose name ends in `_REPLACE` repeats the test before it with the polygon's texture environment set to `PVR_TXRENV_REPLACE`, which outputs the texel alone and leaves the vertex colour out.
+
+| Test | What it tests | Printed result |
+| --- | --- | --- |
+| `S1 MAP`, `S1 MAP_REPLACE` | A shadow map drawn through the grey ramp into a `256 x 256` RGB565 texture. The pixels read back are compared with the depth codes the SH-4 worked out | `gpu_us=809` and `808`; both `exact=32768 off1=0 worse=0/32768` |
+| `S1 CULL`, `S1 CULL_REPLACE` | The same map with the chip culling clockwise rectangles (`PVR_CULLING_CW`) | `cull_err=0/32768` in both |
+| `S2 LAYERS` | Twelve translucent layers redrawn over a slanted opaque surface, at the same depth and pushed towards the viewer | `err=0/1024` both ways, `centre=d0(want d0) occluded=40(want 40)` |
+| `S3 COMPARE`, `S3 COMPARE_REPLACE` | The depth comparison, drawn into a `64 x 64` mask | `map_gpu_us=92`, `mask_gpu_us=596` and `595`, `rb_err=0/4096 wrong_far=0 fringe=32(model 32)` |
+| `S3 APPLY` | The mask multiplied over a `128 x 128` scene | `err=0/16384 max_d=0 lit=c69e77 shadow=000000` |
+| `S4 COST` | GPU time of one layer at three sizes | `70 us` at `96 x 72`, `280 us` at `192 x 144`, `778 us` at `320 x 240` |
+| `S4 SHL1_R1` | Doubling a value in `ACC2` | `err=0/1024 max_d=0` |
+| `S4 CLAMP_STEP`, `S4 CLAMP_STEP_REPLACE` | A hard step made with the chip's colour clamp | `err=0/1024 max_d=0` in both |
+
+`exact` counts pixels that hold the right depth code, `off1` pixels one code away and `worse` the rest. `fringe` counts the mask pixels on the shadow's edge that differ, next to the number the SH-4 model expects. The design these tests support is in [`docs/research/01-shadow-map.md`](../docs/research/01-shadow-map.md).
+
+## 10. Lighting Switched by a Modifier Volume (`probes/07_modvol_light/main.c`)
+
+A modifier volume is a closed shape that marks which pixels are inside it. A polygon can carry two sets of texture and colour settings, and the chip then uses the second set on the pixels inside the volume. Probe 07 checks that one such polygon can be bump-lit outside a volume and a flat ambient colour inside it, on a `32 x 32` tile whose right half is covered by a volume. The chip's simpler shadow mode (`PVR_CHEAP_SHADOW`), which only darkens the inside, is off.
+
+Measured in one run, which ended with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 3` and a clean exit to `dcload-ip`.
+
+| Test | What it tests | Printed result |
+| --- | --- | --- |
+| `R0 REF_BUMP` | An ordinary bump-lit rectangle, compared with the bump formula worked out on the SH-4 | `model_err=205/1024 max_d=8 centre_rgb=535353` |
+| `R1 REF_AMBIENT` | An ordinary rectangle in the flat ambient colour | `centre_rgb=3f1f5f` |
+| `A1 TWO_PARAM_NO_VOLUME` | A two-set rectangle with no volume in the scene | `out_err=0/1024 max_d=0` |
+| `A2 TWO_PARAM_SPLIT` | Bump-lit outside the volume, ambient inside | `out_err=0/512 in_err=0/512 max_d=0` |
+| `A3 TWO_PARAM_SPLIT_SWAPPED` | The two sets swapped, so the bump light is inside | `out_err=0/512 in_err=0/512 max_d=0` |
+| `B1 PARITY_FLIP_ALONE` | A volume made of one rectangle that covers the screen | `in_err=0/1024 unflipped_err=1024/1024` |
+| `B2 PARITY_FLIP_SPLIT` | The `A2` volume with a screen-covering rectangle added to it, which should swap inside and outside | `out_err=0/512 in_err=0/512 unflipped_err=1024/1024` |
+
+`out_err` and `in_err` count the pixels outside and inside the volume that differ from the reference picture for that side (`R0` or `R1`). `unflipped_err` counts the pixels that differ from the picture expected if the added rectangle had changed nothing. In `R0` the chip's bump result differs from the SH-4 formula on `205` of `1024` pixels, by `8` at most on a scale of `0` to `255`.
+
+## 11. Stacked Punch-Through Layers (`probes/08_parallax_shells/main.c`)
+
+A punch-through polygon draws a pixel only where its alpha reaches a threshold the chip holds, and leaves a hole elsewhere. Probe 08 checks two things needed to fake depth in a surface by stacking such layers, each cut by a height map. The design is in [`docs/research/08-parallax-mapping.md`](../docs/research/08-parallax-mapping.md).
+
+Measured in one run, which ended with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 9` and a clean exit to `dcload-ip`.
+
+| Test | What it tests | Printed result |
+| --- | --- | --- |
+| `A PT_THRESHOLDS` | Does vertex alpha times palette alpha give sixteen distinct cut heights, one for each layer? | `ref=63 distinct=16/16 ideal=16/16 model_err=20/16384 holes=0 faint=0` |
+| `B SHELLS16` | Sixteen point-filtered punch-through layers stacked in one tile, compared with the SH-4's picture | `ideal=1024/1024 err=0/1024 undrawn=0 us16=4325/4325 us1=4119 ta_new=0` |
+
+`ref` is the chip's alpha threshold, `63` on a scale of `0` to `255`. `model_err` counts the samples, out of `16384`, where a layer was cut at a different height from the SH-4 model. `us16` and `us1` are timings of the sixteen-layer scene and of a one-layer scene, in microseconds.
+
+## 12. Bump-Mapped Material Layers (`probes/09_bump_layers/main.c`)
+
+Probe 09 checks the chip behaviour that the surface materials of section 8 rely on: how a bump layer combines with what is under it, which way a bump faces the light, and whether layers drawn over the same mesh land on the same pixels. Each test draws a small tile and compares it with a picture worked out on the SH-4.
+
+Measured in one run, which ended with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 11` and a clean exit to `dcload-ip`. The build left out the probe's bilinear-filtered bump scenes, so only point-filtered bump textures were measured.
+
+| Test | What it tests | Printed result |
+| --- | --- | --- |
+| `P1 DM_R0`, `P1 DM_ACC2` | A translucent bump layer that multiplies the colour under it, in the main buffer and in `ACC2` | `err=0/1024 max_d=0 centre_rgb=403326` in both |
+| `P1 BOOST_R0` | A translucent bump layer added to the colour under it | `err=0/1024 max_d=0 centre_rgb=738393` |
+| `P2 DECAL_GREY` | A bump layer in the decal texture environment over a black base | `err=165/1024 max_d=1`; `err=4/1024 if a weight of 255 counts as 256` |
+| `P2 MODULATE_WHITE`, `P2 MODULATE_TINT` | A bump layer in the modulate environment, with a white and with a tinted vertex colour | `err=0/1024 max_d=0` in both, centres `fefefe` and `7f3f1f` |
+| `P2 TINT_SRC_ALPHA` | A tinted bump layer in the modulate environment, blended by its own alpha | `err=0/1024 max_d=1 centre_rgb=29140a` |
+| `P2 MUL_DST_ALPHA` | A colour multiplied by a light level kept in the alpha of the picture under it | `err=0/1024 max_d=1 centre_rgb=413427 want_centre=403326` |
+| `P3 K_SUM` | Light weights that add up to more than full brightness | `wrapped=0/1024 min=f2 top=ff` |
+| `P3 HALF_SCALE` | The light weights halved | `err=0/1024 max_d=2 centre=29 (ref centre 53)` |
+| `P4 TWID64_TILED_POINT`, `P4 TWID128_POINT`, `P4 TWID256_POINT` | Twiddled, point-filtered bump textures at three sizes, the smallest one repeated | `err=0/1024 max_d=0` in all three |
+| `P6 PERSPECTIVE`, `P6 PERSPECTIVE_SWAPPED` | A bump texture on a rectangle seen in perspective, and again with its texture axes swapped | `exact=1024 near=0 err=0/1024` in both |
+| `P6 DOME` | A dome-shaped bump lit from four directions (`q` = `0`, `64`, `128`, `192`). The line names the brightest side | `RIGHT`, `BOTTOM`, `LEFT`, `TOP` |
+| `P7 MESH_LAYERS` | Twelve layers on a mesh built from strips, with the later layers sent in the same order, with rows bottom-up, and with vertices reversed | `err=0/4096 low=0 high=0` in all three |
+
+What the results mean for a program:
+
+- In the modulate environment a bump layer's colour is the vertex colour alone (`fefefe` for white, `7f3f1f` for the tint). The light level is in the layer's alpha. A layer that should come out as grey light uses the decal environment over a black base.
+- When the light weights add up to more than `255`, brightness stops at full white. It does not wrap round to dark (`wrapped=0`).
+- The light direction byte turns from the texture's `+u` axis towards `+v`, with `v` running down the tile: `0` lights the right side of a dome and `64` the bottom.
+- Layers of one mesh meet pixel for pixel when the strips are sent in another order or with their vertices reversed.

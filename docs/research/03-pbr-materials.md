@@ -167,7 +167,11 @@ hotspots, grain and HUD costs 22.3 ms for roughly 5 layers, or about 4.5 ms per 
 - A bump layer may cost more than a textured layer. The sources do not give a figure. Probe it
   before trusting these numbers.
 
-Cost per 10,000 screen pixels (about 100 x 100) is `layers x 0.12 ms`.
+Cost per 10,000 screen pixels (about 100 x 100) is `layers x 0.12 ms`. This is the estimate
+made before the console runs. The measured rates, 0.10 ms for an untextured layer and 0.21 ms
+for a textured one per 10,000 covered pixels, and the cost of each material, are in
+[09-pbr-suite-spec.md](09-pbr-suite-spec.md) section 5. A material costs only for the pixels its
+mesh covers; it does not need a small render target.
 
 ## 5. The ten materials
 

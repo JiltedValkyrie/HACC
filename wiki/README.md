@@ -19,6 +19,7 @@ This wiki is for programmers who build Dreamcast software with KallistiOS and wa
 | [Setup](setup.md) | How to run the tests on a PC (`make test-host`), fetch the libraries the Dreamcast programs need (`make deps`), build the demos and hardware test programs (`make all`), and send one to a console. |
 | [Documentation](documentation.md) | How the headers in `include/hacc/` are organised, what each group is for, and how to write a short program for the chip as assembly text with `hacc_asm`. |
 | [Recommended Settings](recommended-settings.md) | The settings that are known to work on a console, and the hardware faults to steer around. |
+| [Surface Materials](pbr-materials.md) | How to give a mesh a lit material (brick, stone, ground, wood, painted): baking the textures, building a material, setting the light and drawing it, with the rules the chip sets. |
 | [Twin Sun Bloom Guide](twin-sun-bloom-guide.md) | A worked example: the settings and steps behind the `640 x 480` desert demo with two suns and a soft glow around bright areas (bloom). |
 | [Screenshots](screenshots.md) | Pictures captured from a retail Dreamcast running the demos. |
 | [Benchmarks](benchmarks.md) | CPU and GPU times measured on a console, and the results of the hardware test programs. |
@@ -33,13 +34,14 @@ All paths are from the top of the repository.
 | `include/hacc/hacc.h` | The one header to include. It brings in `core/`, `math/`, `effects/`, `ui/` and `graph/`. |
 | `include/hacc/core/` | Shared types, the routines that send polygons to the chip, off-screen render passes, and the assembly instruction set, including the `hacc_asm` text parser (`asm_text.h`). |
 | `include/hacc/math/` | One arithmetic operation of the chip in each header: blending, lookup tables, fog, texture sampling and others. |
-| `include/hacc/effects/` | Finished effects built from `core/` and `math/`, in three groups: `post/` (whole-screen passes), `material/` (cartoon shading and outlines) and `volume/` (clouds). |
+| `include/hacc/effects/` | Finished effects built from `core/` and `math/`, in three groups: `post/` (whole-screen passes), `material/` (cartoon shading, outlines and lit surface materials) and `volume/` (clouds). |
 | `include/hacc/ui/` | The on-screen performance display that every demo shows. |
 | `include/hacc/graph/` | Descriptions of each operation as a node, with a cost estimate, for a visual node editor. |
-| `include/hacc/hybrid/` | Optional helpers that run on the SH-4 CPU for each vertex: a cartoon colour, a cloud colour and an outline push. `hacc.h` does not include them; a program that wants them includes them itself. |
-| `examples/` | Four demos for the console. |
-| `probes/` | Five test programs that check the chip's arithmetic on real hardware. |
-| `tests/` | The test that runs on a PC. |
+| `include/hacc/hybrid/` | Optional helpers that run on the SH-4 CPU for each vertex or triangle: a cartoon colour, a cloud colour, an outline push and the light value for bump-mapped materials. `hacc.h` does not include them; a program that wants them includes them itself. |
+| `examples/` | Five demos for the console. |
+| `probes/` | Ten test programs that check the chip's arithmetic and drawing rules on real hardware. |
+| `tests/` | The tests that run on a PC. |
+| `tools/bake_pbr.py` | Makes the textures of the surface materials on a PC. |
 | `docs/language/examples/` | Sample `.hacc` shader files. They show the planned shader language. Nothing compiles them yet; the code that runs is the C in `include/hacc/`. |
 
 ## Reference documents

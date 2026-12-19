@@ -88,9 +88,9 @@ static inline bool hacc_rtt_begin(sh4der_tilecut_t *cut,
  *
  * Returns false, with the reason in pass->fault and both times 0, when the pass did not end
  * cleanly:
- *   HACC_RTT_FAULT_WAIT        the chip did not finish in time. PVR_FB_CFG_2 is restored,
- *                              but the tile area stays cut, because the tile tables must
- *                              not be rewritten while a render may still read them.
+ *   HACC_RTT_FAULT_WAIT        the chip did not finish in time. PVR_FB_CFG_2 is left as the
+ *                              pass set it and the tile area stays cut, because neither
+ *                              may be rewritten while a render may still be running.
  *   HACC_RTT_FAULT_TILE_TABLE  the tile tables did not read back as restored.
  * After false the caller must stop rendering, begin no further pass and take its normal
  * shutdown: pvr_shutdown, and pvr_init builds the tile tables anew. It must not call
@@ -116,11 +116,11 @@ static inline bool hacc_rtt_end(sh4der_tilecut_t *cut,
     sh4der_pvrx_scene_finish();
     pass->t_submit_1 = timer_us_gettime64();
     wait_failed = sh4der_pvrx_wait_idle() != 0;
-    PVR_SET(PVR_FB_CFG_2, pass->saved_cfg2);
     if (wait_failed) {
         pass->fault = HACC_RTT_FAULT_WAIT;
         return false;
     }
+    PVR_SET(PVR_FB_CFG_2, pass->saved_cfg2);
     if (sh4der_tilecut_end(cut) != 0u) {
         pass->fault = HACC_RTT_FAULT_TILE_TABLE;
         return false;

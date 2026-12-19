@@ -12,6 +12,7 @@
 - [Setup](setup.md): How to run the host test, fetch the pinned dependencies, build the Dreamcast programs and send one to a console
 - [Documentation](documentation.md): How the library is organised, the registers it exposes, and how to write a pass in C or in assembly text
 - [Recommended settings](recommended-settings.md): Render-target sizes and settings that are known to work, and the chip pitfalls to stay clear of
+- [Surface materials](pbr-materials.md): How to give a mesh a lit material drawn as layers over its own triangles: texture baking, the material routines, light words, the draw order and the rules the chip sets
 - [Twin sun bloom guide](twin-sun-bloom-guide.md): Walk-through of the 640 x 480 bloom demo: its passes, its settings, its pitfalls and its asset credit
 - [Benchmarks](benchmarks.md): Timings and arithmetic checks recorded from the demos and probes on a retail console
 - [Screenshots](screenshots.md): Pictures captured from the demos
@@ -35,24 +36,25 @@
 - [include/hacc/core/asm_text.h](../include/hacc/core/asm_text.h): `hacc_asm(text, &prog, HACC_ASM_IN_...)`. Parses assembly text once at load time into a program, and reports the line and column of a mistake
 - [include/hacc/math/](../include/hacc/math/): One header for each arithmetic operation the chip can do: blend arithmetic, palette lookup tables, signed YUV, bump lighting, fog ramp, mip blur, clamp compare, sampling
 - [include/hacc/effects/post/](../include/hacc/effects/post/): Full-screen effects: ink outline, wide bloom, neon edge, thermal remap
-- [include/hacc/effects/material/](../include/hacc/effects/material/): Cartoon shading through a palette ramp, and polygon headers for ink outline hulls
+- [include/hacc/effects/material/](../include/hacc/effects/material/): Cartoon shading through a palette ramp, polygon headers for ink outline hulls, and `pbr_material.h`: lit surface materials (brick, stone, ground, wood, painted) drawn as layers over a mesh
 - [include/hacc/effects/volume/](../include/hacc/effects/volume/): Volumetric cloud: noise, density bake and lit slices
 - [include/hacc/graph/](../include/hacc/graph/): Node descriptions and a layer and time estimate for a visual graph editor
 - [include/hacc/ui/](../include/hacc/ui/): The performance display every demo draws, and its baked font
-- [include/hacc/hybrid/](../include/hacc/hybrid/): Optional helpers that run on the CPU for each vertex (cartoon shade colour, cloud lobe colour, outline extrusion). `hacc.h` does not include them; include them yourself
+- [include/hacc/hybrid/](../include/hacc/hybrid/): Optional helpers that run on the CPU for each vertex or triangle (cartoon shade colour, cloud lobe colour, outline extrusion, bump light word). `hacc.h` does not include them; include them yourself
 
 ## Samples, demos and probes
 
 - [docs/language/examples/](../docs/language/examples/): Three sample `.hacc` shader files (`post/cel_ink.hacc`, `volume/vol_cloud.hacc`, `asm/custom_inline_asm.hacc`). Nothing compiles them yet; they show the intended language
-- [examples/](../examples/): Four Dreamcast demo programs, one folder each
-- [probes/](../probes/): Five Dreamcast test programs that check the chip's arithmetic and the library's passes on real hardware
+- [examples/](../examples/): Five Dreamcast demo programs, one folder each
+- [probes/](../probes/): Ten Dreamcast test programs that check the chip's arithmetic, its drawing rules and the library's passes on real hardware
 - [tools/hacc_nodes.json](../tools/hacc_nodes.json): Catalogue of graph nodes with their pins, registers and layer counts, for a visual editor
 
 ## Build and test
 
-- [Makefile](../Makefile): `make test-host` runs the host test and the forbidden-call test. `make all` builds 9 Dreamcast ELF files: four demos and five probes
+- [Makefile](../Makefile): `make test-host` runs the host test and the forbidden-call test. `make all` builds 15 Dreamcast ELF files: five demos and ten probes
 - [tests/test_hacc_asm.c](../tests/test_hacc_asm.c): Host test of the instruction reference, the text parser, the lookup tables and the effect maths. A pass prints `test_hacc_asm: ALL 13 SUITES PASS`
 - [tools/check_forbidden_calls.py](../tools/check_forbidden_calls.py): Fails the build when library, demo or test code calls `memcpy`, `memmove`, `memset`, `pvr_prim` or a `<math.h>` function
+- [tools/bake_pbr.py](../tools/bake_pbr.py): Makes the textures of the surface materials from seeded noise and writes them as one C header. Needs Python with numpy
 - [tools/fetch_deps.sh](../tools/fetch_deps.sh): Fetches and builds the pinned dependencies for `make deps`
 
 ## Research notes

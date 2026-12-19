@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include "../core/types.h"
 #include "../core/sq.h"
+#include "layer_depth.h"
 
 #ifdef _arch_dreamcast
 #include <kos.h>
@@ -37,24 +38,45 @@ typedef struct hacc_sampler {
 } hacc_sampler_t;
 
 /*
- * Compile every header in s for one texture. fmt, tex_w, tex_h, filter and uv_clamp are the
- * KallistiOS texture format, size, filter and clamp settings. Call once at load time.
+ * The settings hacc_sampler_init_opts takes besides the texture itself.
+ *   filter    KallistiOS texture filter (PVR_FILTER_NONE, PVR_FILTER_BILINEAR, ...)
+ *   uv_clamp  KallistiOS clamp setting; PVR_UVCLAMP_NONE lets the texture tile
+ *   culling   KallistiOS culling mode, the same for every header
+ *   depth     the depth settings: screen layers or surface layers (see layer_depth.h)
+ *   mipmap    true when the texture data holds a mipmap chain
  */
-static inline void hacc_sampler_init(hacc_sampler_t *s,
-                                     pvr_ptr_t tex,
-                                     int fmt,
-                                     int tex_w,
-                                     int tex_h,
-                                     int filter,
-                                     int uv_clamp) {
+typedef struct hacc_sampler_opts {
+    int                filter;
+    int                uv_clamp;
+    int                culling;
+    hacc_layer_depth_t depth;
+    bool               mipmap;
+} hacc_sampler_opts_t;
+
+/*
+ * Compile every header in s for one texture. fmt, tex_w and tex_h are the KallistiOS texture
+ * format and size; opts holds the rest. With surface depth the opaque headers test and write
+ * depth, and the translucent ones use "nearer or equal" and write none. Call once at load
+ * time.
+ */
+static inline void hacc_sampler_init_opts(hacc_sampler_t *s,
+                                          pvr_ptr_t tex,
+                                          int fmt,
+                                          int tex_w,
+                                          int tex_h,
+                                          const hacc_sampler_opts_t *opts) {
     pvr_poly_cxt_t cxt;
+    const int filter = opts->filter;
+    const int uv_clamp = opts->uv_clamp;
 
     pvr_poly_cxt_txr(&cxt, PVR_LIST_OP_POLY, fmt, tex_w, tex_h, tex, filter);
-    cxt.gen.culling = PVR_CULLING_NONE;
+    cxt.gen.culling = opts->culling;
     cxt.txr.env = PVR_TXRENV_REPLACE;
     cxt.txr.uv_clamp = uv_clamp;
-    cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-    cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+    if (opts->mipmap) {
+        cxt.txr.mipmap = true;
+    }
+    hacc_layer_depth_apply(&cxt, &opts->depth, true);
     pvr_poly_compile(&s->hdr_op, &cxt);
 
     cxt.gen.color_clamp = true;
@@ -65,11 +87,13 @@ static inline void hacc_sampler_init(hacc_sampler_t *s,
     pvr_poly_compile(&s->hdr_mod_op, &cxt);
 
     pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, fmt, tex_w, tex_h, tex, filter);
-    cxt.gen.culling = PVR_CULLING_NONE;
+    cxt.gen.culling = opts->culling;
     cxt.txr.env = PVR_TXRENV_MODULATE;
     cxt.txr.uv_clamp = uv_clamp;
-    cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-    cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+    if (opts->mipmap) {
+        cxt.txr.mipmap = true;
+    }
+    hacc_layer_depth_apply(&cxt, &opts->depth, false);
 
     cxt.blend.src = PVR_BLEND_ONE;
     cxt.blend.dst = PVR_BLEND_ONE;
@@ -94,6 +118,29 @@ static inline void hacc_sampler_init(hacc_sampler_t *s,
     cxt.blend.src = PVR_BLEND_INVDESTCOLOR;
     cxt.blend.dst = PVR_BLEND_ZERO;
     pvr_poly_compile(&s->hdr_mul_inv_r0, &cxt);
+}
+
+/*
+ * Compile every header in s for one texture drawn as screen layers, with no culling and no
+ * mipmaps. fmt, tex_w, tex_h, filter and uv_clamp are the KallistiOS texture format, size,
+ * filter and clamp settings. Call once at load time.
+ */
+static inline void hacc_sampler_init(hacc_sampler_t *s,
+                                     pvr_ptr_t tex,
+                                     int fmt,
+                                     int tex_w,
+                                     int tex_h,
+                                     int filter,
+                                     int uv_clamp) {
+    const hacc_sampler_opts_t opts = {
+        filter,
+        uv_clamp,
+        PVR_CULLING_NONE,
+        HACC_LAYER_DEPTH_SCREEN_INIT,
+        false
+    };
+
+    hacc_sampler_init_opts(s, tex, fmt, tex_w, tex_h, &opts);
 }
 
 /*

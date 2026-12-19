@@ -10,10 +10,10 @@ HACC is MIT licensed. See [License and credit](#license-and-credit) for the cred
 
 | Part | What it is |
 | --- | --- |
-| Header library ([`include/hacc/`](include/hacc/hacc.h)) | The register operations, ready-made effects (ink outlines, bloom, neon edges, a thermal look, volumetric clouds, cartoon colour bands), and an on-screen performance display |
+| Header library ([`include/hacc/`](include/hacc/hacc.h)) | The register operations, ready-made effects (ink outlines, bloom, neon edges, a thermal look, volumetric clouds, cartoon colour bands, lit surface materials), and an on-screen performance display |
 | Assembly text ([`include/hacc/core/asm_text.h`](include/hacc/core/asm_text.h)) | `hacc_asm(...)` reads a program written as text, such as `"mul.r0 %r0, %1;"`, once at load time and builds the instruction list that is drawn each frame |
-| Demos ([`examples/`](examples/)) | Four Dreamcast programs: a four-mode shader showcase, an anime fight, a flying angel scene with clouds, and a 640 x 480 desert scene with bloom |
-| Hardware probes ([`probes/`](probes/)) | Five Dreamcast programs that draw test patterns, read the picture back and print what the chip really computed |
+| Demos ([`examples/`](examples/)) | Five Dreamcast programs: a four-mode shader showcase, an anime fight, a flying angel scene with clouds, a 640 x 480 desert scene with bloom, and three objects in bump-mapped surface materials |
+| Hardware probes ([`probes/`](probes/)) | Ten Dreamcast programs that draw test patterns, read the picture back and print what the chip really computed |
 | Host test ([`tests/test_hacc_asm.c`](tests/test_hacc_asm.c)) | Runs on a PC. It checks the CPU reference model of the chip's arithmetic, the lookup tables, the assembly text parser and the performance display |
 | Sample shader files ([`docs/language/examples/`](docs/language/examples/)) | Three `.hacc` files that show a planned shader language. Nothing compiles them yet; the C headers are the code that runs |
 | Node catalogue ([`tools/hacc_nodes.json`](tools/hacc_nodes.json)) | 26 node descriptions (inputs, outputs, registers used, layer count) for a visual graph editor, KOSMOS Designer. This repository holds the catalogue and a cost estimator, not a graph compiler |
@@ -63,9 +63,10 @@ Every program is written to `build/`:
 | `fight` | `hacc_anime_fight_60fps.elf` | [`examples/anime_fight_60fps/`](examples/anime_fight_60fps/main.c) |
 | `heavenly` | `hacc_heavenly_warrior_60fps.elf` | [`examples/heavenly_warrior_60fps/`](examples/heavenly_warrior_60fps/main.c) |
 | `tatooine` | `hacc_tatooine_640.elf` | [`examples/tatooine_bloom_640/`](examples/tatooine_bloom_640/main.c) |
-| `probes` | `probe01_alu_proof.elf`, `probe02_shader_doors.elf`, `probe03_shader_vm.elf`, `probe04_alu_extended.elf`, `probe05_impulse_engine.elf` | [`probes/`](probes/) |
+| `pbr` | `hacc_pbr_materials.elf` | [`examples/pbr_materials/`](examples/pbr_materials/main.c) |
+| `probes` | `probe01_alu_proof.elf`, `probe02_shader_doors.elf`, `probe03_shader_vm.elf`, `probe04_alu_extended.elf`, `probe05_impulse_engine.elf`, `probe06_shadow_map.elf`, `probe07_modvol_light.elf`, `probe08_parallax_shells.elf`, `probe09_bump_layers.elf`, `probe10_ppv_palette.elf` | [`probes/`](probes/) |
 
-Plain `make` (the `all` target) builds all nine files. The desert scene (`tatooine`) needs more than the other eight:
+Plain `make` (the `all` target) builds all 15 files. The desert scene (`tatooine`) needs more than the others:
 
 - Its models and textures are not part of this repository (see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)). They must be in `third_party/assets/3d/tatooine`.
 - [`tools/bake_tatooine.py`](tools/bake_tatooine.py) turns them into `build/tatooine_baked.h`. The script needs Python with `numpy`, `Pillow` and `pyfqmr`. Make runs it with `python3`; pass `PYTHON=...` to use another interpreter.
@@ -110,16 +111,16 @@ If the text has a mistake, `hacc_asm` returns `false` and `prog.err` holds the l
 | [`include/hacc/effects/`](include/hacc/effects/) | Ready-made effects in three groups. `post/` works on a finished picture: [`cel_ink.h`](include/hacc/effects/post/cel_ink.h), [`bloom_wide.h`](include/hacc/effects/post/bloom_wide.h), [`neon_edge.h`](include/hacc/effects/post/neon_edge.h), [`thermal.h`](include/hacc/effects/post/thermal.h). `volume/` is the clouds: [`vol_cloud.h`](include/hacc/effects/volume/vol_cloud.h). `material/` is the cartoon look: [`cel_shade.h`](include/hacc/effects/material/cel_shade.h), [`cel_outline.h`](include/hacc/effects/material/cel_outline.h) |
 | [`include/hacc/graph/`](include/hacc/graph/node_meta.h) | [`node_meta.h`](include/hacc/graph/node_meta.h): node and pin descriptions, and an estimate of layers and GPU time for a list of nodes |
 | [`include/hacc/ui/`](include/hacc/ui/perf_hud.h) | [`perf_hud.h`](include/hacc/ui/perf_hud.h): the performance display every demo draws in the top-left corner (CPU and GPU time, memory, frame rate, two graphs), with its font in [`saira_bold_20.h`](include/hacc/ui/saira_bold_20.h) |
-| [`include/hacc/hybrid/`](include/hacc/hybrid/) | Optional helpers that run on the SH-4 CPU once for each vertex: [`cel_shade_vtx.h`](include/hacc/hybrid/cel_shade_vtx.h), [`cloud_lobe_vtx.h`](include/hacc/hybrid/cloud_lobe_vtx.h) and [`outline_extrude.h`](include/hacc/hybrid/outline_extrude.h). `hacc.h` does not include them; include the one you need |
+| [`include/hacc/hybrid/`](include/hacc/hybrid/) | Optional helpers that run on the SH-4 CPU once for each vertex or triangle: [`cel_shade_vtx.h`](include/hacc/hybrid/cel_shade_vtx.h), [`cloud_lobe_vtx.h`](include/hacc/hybrid/cloud_lobe_vtx.h), [`outline_extrude.h`](include/hacc/hybrid/outline_extrude.h) and [`bump_light_word.h`](include/hacc/hybrid/bump_light_word.h), which works out the light value of a bump-mapped triangle. `hacc.h` does not include them; include the one you need |
 
 Outside `include/`:
 
 | Path | Holds |
 | --- | --- |
-| [`examples/`](examples/) | The four demos |
-| [`probes/`](probes/) | The five hardware probes, `01_alu_proof` to `05_impulse_engine` |
+| [`examples/`](examples/) | The five demos |
+| [`probes/`](probes/) | The ten hardware probes, `01_alu_proof` to `10_ppv_palette` |
 | [`tests/test_hacc_asm.c`](tests/test_hacc_asm.c) | The host test |
-| [`tools/`](tools/) | [`check_forbidden_calls.py`](tools/check_forbidden_calls.py), [`fetch_deps.sh`](tools/fetch_deps.sh), [`hacc_nodes.json`](tools/hacc_nodes.json), and the bakers for the font ([`bake_saira_font.py`](tools/bake_saira_font.py)) and the desert scene ([`bake_tatooine.py`](tools/bake_tatooine.py)) |
+| [`tools/`](tools/) | [`check_forbidden_calls.py`](tools/check_forbidden_calls.py), [`fetch_deps.sh`](tools/fetch_deps.sh), [`hacc_nodes.json`](tools/hacc_nodes.json), and the bakers for the font ([`bake_saira_font.py`](tools/bake_saira_font.py)) the desert scene ([`bake_tatooine.py`](tools/bake_tatooine.py)) and the surface materials ([`bake_pbr.py`](tools/bake_pbr.py)) |
 | [`docs/HACC_SPEC.md`](docs/HACC_SPEC.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | The registers, every operation and its exact arithmetic, and the chip limits the code works around |
 | [`docs/language/examples/`](docs/language/examples/) | The sample `.hacc` files: [`cel_ink.hacc`](docs/language/examples/post/cel_ink.hacc), [`vol_cloud.hacc`](docs/language/examples/volume/vol_cloud.hacc), [`custom_inline_asm.hacc`](docs/language/examples/asm/custom_inline_asm.hacc) |
 | [`docs/research/`](docs/research/README.md) | Design studies: which further effects could run on the chip, and reviews of the cel shading and of demo speed |
@@ -132,6 +133,7 @@ Outside `include/`:
 | [Setup](wiki/setup.md) | Host test, fetching the libraries, building, and sending a program to a console |
 | [Documentation](wiki/documentation.md) | The header layers, the optional `hybrid/` layer, `hacc_asm`, the sample `.hacc` files and the node catalogue |
 | [Recommended settings](wiki/recommended-settings.md) | Texture sizes for off-screen passes, the chip limits to stay inside, and running SH-4 work while the chip draws |
+| [Surface materials](wiki/pbr-materials.md) | Giving a mesh a lit material: baking the textures, building a material, setting the light and drawing it |
 | [Twin Sun bloom guide](wiki/twin-sun-bloom-guide.md) | Settings and pitfalls for the 640 x 480 desert scene with bloom |
 | [Benchmarks](wiki/benchmarks.md) | Timings and frame rates measured on a console |
 | [Screenshots](wiki/screenshots.md) | Pictures captured from a console |
@@ -139,7 +141,7 @@ Outside `include/`:
 
 ## Measured on a console
 
-The figures in this section were measured on a retail Dreamcast (chip revision Holly 2.42). The anime fight and the shader showcase figures each come from one run. [Benchmarks](wiki/benchmarks.md) has more figures.
+The figures in this section were measured on a retail Dreamcast (chip revision Holly 2.42). The anime fight, the shader showcase and the surface materials figures each come from one run. [Benchmarks](wiki/benchmarks.md) has more figures.
 
 Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU time** is how long the chip took to draw a pass. **TA errors** are faults reported by the chip's tile accelerator, the part that receives polygons; all six counters were zero in the anime fight and probe 04 runs.
 
@@ -187,6 +189,21 @@ Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU
 | `3/4 PVR2 COMIC CEL` (`ACC2 * R0`) | `4/4 PVR2 THERMAL+BLOOM` (colour clamp and `ACC2`) |
 | :---: | :---: |
 | ![Comic cel](docs/media/comic-60.png) | ![Thermal and bloom](docs/media/thermal-60.png) |
+
+### Surface materials: brick, stone, ground, wood and paint
+
+[`examples/pbr_materials/main.c`](examples/pbr_materials/main.c) draws a cube, a sphere and a rounded crate at 640 x 480, each in one of five materials. A material is a list of layers drawn over the object's own triangles, and its bumps are lit for each pixel by the chip's bump mapping. The demo shows five sets of three materials; the figures are from one run of its screenshot build. [Surface Materials](wiki/pbr-materials.md) explains how to use the materials in a program.
+
+| Measurement | Value |
+| --- | --- |
+| GPU time for a frame, lowest and highest of the five sets | `5.82 ms` to `7.12 ms` |
+| SH-4 time for a frame | `1.26 ms` to `1.41 ms` |
+| Of that, working out the light value of every triangle (`936` a frame) | `0.86 ms` |
+| Video memory held by the five materials at 128 x 128 | `336,000` bytes |
+
+| `SET 1/5 BRICK STONE GROUND` | `SET 3/5 GROUND WOOD PAINT` |
+| :---: | :---: |
+| ![Brick cube, stone sphere, ground crate](docs/media/hacc-pbr-brick-stone-ground.png) | ![Ground cube, wooden sphere, painted crate](docs/media/hacc-pbr-ground-wood-paint.png) |
 
 ### Probe 04: eight arithmetic checks
 

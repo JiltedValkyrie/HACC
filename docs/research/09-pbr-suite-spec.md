@@ -42,15 +42,17 @@ Every pass list below is a table of layers in drawing order. The columns are:
 | Constants | Vertex colour, offset colour (oargb) and any blend colour |
 | Result | What R0 or ACC2 holds afterwards |
 
-A layer costs differently by kind. Measured figures, for a layer over the whole target:
+A layer costs differently by kind. A material is a texture set mapped onto the faces of a mesh, so a layer costs only for the screen pixels those faces cover. The measured figures below are given per 10,000 covered pixels (about 3 percent of a 640 x 480 screen), with the cost of a layer over every pixel as the upper bound.
 
-| Kind of layer | 640 x 480 | 320 x 240 | 192 x 144 | Source |
-|---|---|---|---|---|
-| Untextured blend (subtract, double, colour multiply or add, fuse) | 3.1 ms | 0.78 ms | 0.28 ms | 3.1 ms measured at 640 x 480 (PVR-002); 778 us and 280 us measured at the smaller sizes (probe 06) |
-| Textured, bilinear (albedo, mask, environment, bump) | 6.3 ms | about 1.6 ms | 0.61 ms | 6.3 ms is the measured present pass of the shader and anime-fight demos; 0.61 ms measured in the anime fight; 320 x 240 is scaled |
-| Textured, point-filtered, paletted | about 4.1 ms | about 1.0 ms | about 0.37 ms | Scaled from the probe 08 shell run (13.7 us a layer for each 32 x 32 tile) |
+| Kind of layer | Per 10,000 covered pixels | Over all 307,200 pixels of 640 x 480 | Source |
+|---|---|---|---|
+| Untextured blend (subtract, double, colour multiply or add, fuse) | 0.10 ms | 3.1 ms | 3.1 ms measured at 640 x 480 (PVR-002); the same rate held at 320 x 240 (778 us) and 192 x 144 (280 us) (probe 06) |
+| Textured, bilinear (albedo, mask, environment, bump) | 0.21 ms | 6.3 ms | 6.3 ms is the measured present pass of the shader and anime-fight demos; 0.61 ms measured at 192 x 144 is the same rate within 10 percent |
+| Textured, point-filtered, paletted | about 0.14 ms | about 4.1 ms | Scaled from the probe 08 shell run (13.7 us a layer for each 32 x 32 tile) |
 
-So a textured layer costs about twice an untextured one. A bump layer is a textured layer; it is counted at the bilinear figure, and the point-filtered figure is the best case (probe P5 measures it). A surface that covers a fraction f of the screen costs about f of these figures plus a small set-up term (0.08 ms, from the README model, not measured). The costs in section 6 assume full coverage, the worst case, and count opaque-list layers at the same rate as translucent ones, although the opaque list shades only visible pixels. "t" below counts textured layers and "u" untextured ones.
+So a textured layer costs about twice an untextured one. A bump layer is a textured layer; it is counted at the bilinear figure, and the point-filtered figure is the best case (probe P5 measures it). The cost is the figure times the covered pixels divided by 10,000, plus a small set-up term (0.08 ms, from the README model, not measured). The texture size, 128 x 128 or 256 x 256, changes the video memory a material takes and not the fill cost. The costs in section 5 count opaque-list layers at the same rate as translucent ones, although the opaque list shades only visible pixels, so they are upper bounds. "t" below counts textured layers and "u" untextured ones.
+
+One whole scene is measured: the material demo (`examples/pbr_materials`) draws a cube, a sphere and a crate in three materials at 640 x 480 with 128 x 128 textures in 5.8 to 7.1 ms of GPU time a frame, and the SH-4 spends 0.86 ms on its 936 light words (`wiki/benchmarks.md`, section 8). The run did not print how many pixels each layer covered, so it does not check the per-10,000-pixel figures above.
 
 ### 2.2 Drawing a material over 3D triangles
 
@@ -120,7 +122,7 @@ Limits of the chip's bump unit, from SH4DER-PVR's runs:
 
 - The highest level it ever returned was 252, not 255 (measured). Every constant below that depends on the top of the range uses 252.
 - Its curve differs from the cosine formula by 1.5 to 4.9 codes (measured, one console). The specular ramp in 2.5 is the part that suffers, because it spans so few codes.
-- A negative level reads 0 (measured). A sum of K constants above 255 is untested (P3).
+- A negative level reads 0 (measured). A sum of K constants above 255 clamps at full white and does not wrap (measured, P3).
 - Wherever a full-white value is multiplied, the chip gives `(v x 255) >> 8`, one code less than v: a texture times a white vertex colour, the white source colour of the invert layer, and the copy a doubling adds (a doubling gives `v + ((v x 255) >> 8)`, about `2v - 1`). Blend weights themselves are promoted, so a weight of 255 counts as 256 (`docs/ARCHITECTURE.md`, section 3, law 1). Over a chain of three doublings the output is about 7 codes low at the top. The shift is the same as lowering the subtract constant `t` by about one code, which is what probe P8 measures. A value of one 5-bit step drawn through a white multiply into an RGB565 target stores as 0, so keep small values out of a multiplied path.
 - The light word is one value per triangle: the chip takes it from the offset colour of the newest vertex it has been sent, and does not interpolate it (PVR-045, PVR-047). So all three vertices of a triangle must carry the same word, and the offset bit (`gen.specular`) must be set in every bump header, or the light from the last polygon that set it persists across tiles and renders (PVR-048). On a curved or large surface the light steps from triangle to triangle, so tessellate where the highlight must move smoothly.
 
@@ -141,7 +143,7 @@ The chip's 1.5 to 4.9 code error moves the real position of `t` by about as much
 
 The step (SS, HS) uses the colour clamp registers: with the low limit above the high limit the clamp gives a step, one value below a level and another above it. These registers are global for the kick, so every step-lit material in one render shares one threshold and one pair of values.
 
-**The step is one layer only if the clamp acts on the bump unit's own output** (probe P10). The clamp is known to act on a texture's colour, and to work on a translucent polygon (probe 06). Whether it still acts after the bump unit has made the level is not known. If it does not, a step costs three: draw the level into a small render target (SL, one layer), draw that target back through the clamp, which acts on a texture, and then use the result (one layer to draw, one to fuse). Count the step as one layer in the pass lists below, and as three in the fallback.
+**The step is one layer only if the clamp acts on the bump unit's own output** (probe P10). The clamp is known to act on a texture's colour, and to work on a translucent polygon (probe 06). Whether it still acts after the bump unit has made the level is not known. If it does not, a step costs three: draw the level into a render target (SL, one layer), draw that target back through the clamp, which acts on a texture, and then use the result (one layer to draw, one to fuse). Count the step as one layer in the pass lists below, and as three in the fallback.
 
 **The power chain for rough materials.** A rough highlight (roughness 0.7 and over, Blinn exponent below about 8) does not need a subtract. Multiplying the level by itself gives `N.H^2`, and again `N.H^4`, so `k` multiplications give the exponent `2^k` for `k` layers, and a flat bright haze becomes a soft lobe. Rough wood or stone with a visible sheen: `k = 2` or 3. The chip's top level of 252 means the peak falls to `0.988^(2^k)` (0.91 at k = 3), which one doubling restores. This needs the multiply of a buffer by itself, which is a polygon that reads the second buffer (ACC2) as source and writes it as destination at once. That combination is not tried (probe P13), and it forces the chain into ACC2. If P13 passes, the chain for roughness 0.5 is k = 5 against SUB (3) plus 4 doublings, and saves 2 layers.
 
@@ -163,8 +165,9 @@ For five materials (wood, stone, brick, ground, and skin without its optional ch
 - Format `PVR_TXRFMT_BUMP`, twiddled, 16 bits a texel. The high byte S is the elevation of the surface normal above the surface (0 lies flat in it, 255 stands straight out). The low byte R is the direction the normal leans, 256 steps to a turn, measured from the texture's u axis.
 - Encode a normal `(nx, ny, nz)` as `S = round(asin(nz) x 255 / (pi / 2))` and `R = round(atan2(ny, nx) x 256 / (2 pi)) mod 256`. A normal pointing below the surface becomes `S = 0`.
 - **Orientation test.** Before baking anything, bake a dome (a hemisphere normal field) at 64 x 64 and draw it with a light word whose Q is a known angle. The bright side must face that way. The sign of `ny` depends on whether the image's v axis runs up or down, and the helper's Q must use the same sign. The dome is the shared check for the whole suite.
+- **Converting with `pvrtex -f NORMAL`.** The KallistiOS tool gives the same S, within 2 codes, but its R is the negative of the R above, to within 14 codes, and it applies no flip of the v axis. A dome baked as Blender bakes one (green is +V, pointing up), converted with `pvrtex`, lights the side facing away from the light at Q = 64 and 192. So either convert the normal map with the formulas above, with `ny` taken as the direction along the image's v axis (down the texture), or negate R after `pvrtex`. The light word's Q is then measured from the u axis towards the v axis, with v running down the texture, the frame of UVs written as `1 - v`.
 - **Complement bump** (for RIM). The same texture with `S' = asin(sqrt(1 - nz^2))` and `R = 0`. With the rim word the chip then returns `s x sin S' = s x sqrt(1 - nz^2)`, which is large where the surface leans away and zero where it faces the viewer. This gives a rim in a single layer, with no inversion. It is a rim only where the surface's own normals lean (curved glass, cloth edges). A flat pane has none.
-- Sizes: 64 x 64 is 8,192 B, 128 x 128 is 32,768 B, 256 x 256 is 131,072 B. Mipmaps on a bump texture are untested (P4). Do not use them: draw the 64 and 128 sizes tiled instead.
+- Sizes: 64 x 64 is 8,192 B, 128 x 128 is 32,768 B, 256 x 256 is 131,072 B. Point-filtered twiddled bump textures at all three sizes, the 64 x 64 one tiled, are measured exact (P4). Bilinear on a twiddled bump texture and mipmaps on a bump texture are untested (P4). Do not use them: draw the 64 and 128 sizes tiled and point-filtered instead.
 
 ### 3.2 The environment texture and its roughness chain
 
@@ -248,22 +251,54 @@ Cost: about 1 us a word, or 0.3 to 0.6 ms for 300 polygons and one light with bo
 | Fewer doublings (rougher look) | None | One layer fewer per doubling | The PVR is the limit |
 | Fresnel weight per draw | A dot product and a power per draw | None extra | Glass or paint seen from a changing angle; scales the vertex colour of EA |
 
-## 5. Costs at three render sizes
+## 5. What a material costs
 
-Every material at full coverage, in milliseconds (640 x 480 / 320 x 240 / 192 x 144). Built from the layer figures in 2.1; "t" is textured layers, "u" untextured.
+A material is a 128 x 128 or 256 x 256 texture set mapped onto the faces of a mesh. It is not a full-screen pass. Its cost has two parts, both paid once for every layer:
+
+- **Pixels**: the screen pixels the mesh covers, times the per-pixel rate of each layer (section 2.1).
+- **Vertices**: the mesh sent again for each layer (section 2.2): the SH-4 work to send it and the PVR's triangle set-up.
+
+The texture size changes the video memory (section 1), not either cost.
+
+### 5.1 Cost per 10,000 covered pixels
+
+10,000 pixels is about 3 percent of a 640 x 480 screen. Textured layers are 0.21 ms and untextured layers 0.10 ms per 10,000 pixels. "t" is textured layers, "u" untextured.
 
 | Material | Hybrid | Fixed light |
 |---|---|---|
-| Brushed metal | 9 layers, 3t 6u: 37.5 / 9.5 / 3.5 | 2t: 12.6 / 3.2 / 1.2 |
-| Painted metal | 12 layers, 4t 8u: 50.0 / 12.6 / 4.7 | 2t: 12.6 / 3.2 / 1.2 |
-| Wood, stone, brick | 2t: 12.6 / 3.2 / 1.2 | the same |
-| Fabric | 3t: 18.9 / 4.8 / 1.8 | 2t: 12.6 / 3.2 / 1.2 |
-| Ground | 4t: 25.2 / 6.4 / 2.4 | the same |
-| Skin | 2t 1u: 15.7 / 4.0 / 1.5 | 2t: 12.6 / 3.2 / 1.2 |
-| Plastic | 3t 1u: 22.0 / 5.6 / 2.1 | 2t: 12.6 / 3.2 / 1.2 |
-| Glass-like | 4t: 25.2 / 6.4 / 2.4 | 2t: 12.6 / 3.2 / 1.2 |
+| Brushed metal | 3t 6u: 1.2 ms (EA adds 0.21) | 2t: 0.42 ms |
+| Painted metal | 4t 8u: 1.6 ms | 2t: 0.42 ms |
+| Wood | 2t: 0.42 ms (3 layers 0.63 ms) | the same |
+| Stone | 2t: 0.42 ms (wet, 3t 1u: 0.73 ms) | the same |
+| Brick | 2t: 0.42 ms | the same |
+| Fabric | 3t: 0.63 ms | 2t: 0.42 ms |
+| Ground | 4t: 0.84 ms | the same |
+| Skin | 2t 1u: 0.52 ms (hero sheen, 4t 7u: 1.5 ms) | 2t: 0.42 ms |
+| Plastic | 3t 1u: 0.73 ms | 2t: 0.42 ms |
+| Glass-like | 4t: 0.84 ms (frosted, 5t: 1.0 ms) | 2t: 0.42 ms |
 
-At 640 x 480 even a two-layer material costs 12.6 ms over the whole screen, so full-screen materials belong in a 320 x 240 or 192 x 144 scene target, which HACC stretches to the screen once. That stretch is itself a textured bilinear layer: 6.3 ms at 640 x 480 (measured). Materials on part of the screen cost that fraction: a material over a quarter of a 192 x 144 target with 2 layers is about 0.3 ms. The costs are upper bounds for the opaque layer, which the chip shades only where it is visible.
+The cost of a draw is the figure times the covered pixels divided by 10,000. A material that covers every pixel of a 640 x 480 screen would cost 30.7 times the figure, for example 12.6 ms for a two-layer material. That is the upper bound, not the working figure.
+
+### 5.2 Worked examples at 640 x 480
+
+| Example | Covered pixels | Material | Pixel cost |
+|---|---|---|---|
+| A crate covering 5 percent of the screen | 15,360 | Wood, 2t | 0.65 ms |
+| A character covering 15 percent | 46,080 | Skin, hybrid 2t 1u | 2.4 ms (fixed light 1.9 ms; hero sheen 7.1 ms) |
+| A corridor wall covering 40 percent | 122,880 | Brick, 2t | 5.2 ms |
+
+The counts are visible pixels. A layer over pixels hidden by a nearer surface is not shaded when the depth test rejects it (estimate; probe P7 includes the check). The opaque first layer is shaded only where it is visible.
+
+### 5.3 Vertex cost per layer
+
+Each layer sends the whole mesh again. The figures come from the corridor demo model: 17,210 triangles at 1.45 sent vertices per triangle (about 24,900 vertices) cost the SH-4 3.5 to 7.7 ms a send, and the PVR's triangle set-up is about 3.6 ms (page 10, section 6; both estimates). The rates are about 0.20 to 0.45 us a triangle on the SH-4 and 0.21 us a triangle on the PVR. The two overlap, so a layer costs about the larger.
+
+| Mesh | SH-4 send, each layer | PVR set-up, each layer | Three layers |
+|---|---|---|---|
+| 1,000 triangles | 0.20 to 0.45 ms | about 0.21 ms | 0.6 to 1.4 ms |
+| 17,500 triangles | 3.5 to 7.9 ms | about 3.6 ms | 11 to 24 ms |
+
+A mesh of 1,000 triangles pays little for extra layers. A mesh of 17,500 triangles pays more for the extra sends than for the pixels, so a high-triangle character should use the fixed-light version (2 layers), or send the full mesh once and the extra layers on a simplified mesh of the same surface.
 
 ## 6. The ten materials
 
@@ -295,7 +330,7 @@ Add layer EA after 9 for a sky reflection (10 layers), using the medium environm
 
 Fixed-light passes: A (albedo with the highlight baked), then Dm (bump multiply, h 0.6) for the streak shading. 2 layers.
 
-Cost (640 x 480 / 320 x 240 / 192 x 144, full coverage): hybrid 9 layers (3 textured, 6 untextured) 37.5 / 9.5 / 3.5 ms; EA adds 6.3 / 1.6 / 0.6 ms. Fixed light 12.6 / 3.2 / 1.2 ms. Memory 64,853 B (fixed light: 56,661 B, no mask).
+Cost per 10,000 covered pixels: hybrid 9 layers (3 textured, 6 untextured) 1.2 ms; EA adds 0.21 ms. Fixed light 0.42 ms. Memory 64,853 B (fixed light: 56,661 B, no mask).
 
 ### 6.2 Painted metal (car paint, enamel)
 
@@ -325,7 +360,7 @@ Layers 3 to 12 draw over the surface's own pixels only, so layer 3 (opaque) over
 
 Fixed-light passes: A (paint with the highlight baked), Dm. 2 layers.
 
-Cost: hybrid 12 layers (4 textured, 8 untextured) 50.0 / 12.6 / 4.7 ms. Fixed light 12.6 / 3.2 / 1.2 ms. Memory 40,277 B (fixed light 32,085 B).
+Cost per 10,000 covered pixels: hybrid 12 layers (4 textured, 8 untextured) 1.6 ms. Fixed light 0.42 ms. Memory 40,277 B (fixed light 32,085 B).
 
 ### 6.3 Wood
 
@@ -342,7 +377,7 @@ Passes (hybrid and fixed light):
 
 Option: B after layer 2 with the specular word at strength 0.16 gives a faint broad sheen, which reads as extra relief shading and not as a highlight (3 layers).
 
-Cost: 2 layers, 12.6 / 3.2 / 1.2 ms (3 layers 18.9 / 4.8 / 1.8). Memory 56,661 B.
+Cost per 10,000 covered pixels: 2 layers 0.42 ms (3 layers 0.63 ms). Memory 56,661 B.
 
 ### 6.4 Stone
 
@@ -359,7 +394,7 @@ Passes (hybrid and fixed light):
 
 Wet variant (2 more layers, 4 in all): W with `0xffa8a09a` darkens and warms the stone, then B with the specular word at strength 0.25 adds a broad wet sheen.
 
-Cost: 2 layers, 12.6 / 3.2 / 1.2 ms (wet, 4 layers, 22.0 / 5.6 / 2.1). Memory 56,661 B.
+Cost per 10,000 covered pixels: 2 layers 0.42 ms (wet, 4 layers, 0.73 ms). Memory 56,661 B.
 
 ### 6.5 Brick and mortar
 
@@ -369,7 +404,7 @@ Recipe: bricks 64 x 32 pixels with a 4-pixel mortar joint, every second row shif
 
 Passes (hybrid and fixed light): as stone, with h 0.8. No highlight.
 
-Cost: 2 layers, 12.6 / 3.2 / 1.2 ms. Memory 154,965 B.
+Cost per 10,000 covered pixels: 2 layers 0.42 ms. Memory 154,965 B.
 
 ### 6.6 Fabric
 
@@ -395,7 +430,7 @@ The sheen is right only on faces that look toward the texture normal. Cloth has 
 
 Fixed-light passes: layers 1 and 2. 2 layers.
 
-Cost: hybrid 3 layers, 18.9 / 4.8 / 1.8 ms; fixed light 12.6 / 3.2 / 1.2 ms. Memory 40,277 B (fixed light 32,085 B).
+Cost per 10,000 covered pixels: hybrid 3 layers 0.63 ms; fixed light 0.42 ms. Memory 40,277 B (fixed light 32,085 B).
 
 ### 6.7 Ground (dirt, gravel, grass, paving)
 
@@ -421,7 +456,7 @@ Passes (hybrid and fixed light; the word is the only thing that differs):
 
 Each Dt layer sends the vertices again with its own UVs. The grain fades with distance through the fog table at no extra layer.
 
-Cost: 4 layers, 25.2 / 6.4 / 2.4 ms. Ground often covers half the screen or more. Draw it into the small scene target. Memory 78,517 B.
+Cost per 10,000 covered pixels: 4 layers 0.84 ms. Ground often covers half the screen or more, which is 15 times that figure (13 ms at half coverage), so give it the fixed-light chain or fewer layers in the distance. Memory 78,517 B.
 
 ### 6.8 Skin
 
@@ -443,7 +478,7 @@ Optional oily sheen (roughness 0.55, n = 3), 8 more layers, for a hero face only
 
 Fixed-light passes: layers 1 and 2 with the warm shadow baked into the albedo. 2 layers.
 
-Cost: hybrid 3 layers (2 textured, 1 untextured) 15.7 / 4.0 / 1.5 ms; fixed light 12.6 / 3.2 / 1.2 ms; the 11-layer hero sheen 46.9 / 11.9 / 4.4 ms. Memory: crowd 56,661 B; hero 215,728 B.
+Cost per 10,000 covered pixels: hybrid 3 layers (2 textured, 1 untextured) 0.52 ms; fixed light 0.42 ms; the 11-layer hero sheen 1.5 ms. Memory: crowd 56,661 B; hero 215,728 B.
 
 ### 6.9 Plastic
 
@@ -464,7 +499,7 @@ For a soft highlight use layers SL, SUB, X2 in place of SS (n = 3 or 4), 3 + n m
 
 Fixed-light passes: A (colour with the highlight baked) and Dm. 2 layers.
 
-Cost: hybrid 4 layers (3 textured, 1 untextured) 22.0 / 5.6 / 2.1 ms with the step as one layer, and 2 layers more if the step needs the fallback of section 2.5; fixed light 12.6 / 3.2 / 1.2 ms. Memory 10,752 B (512 B tint, 8,192 B bump, 2,048 B optional mask).
+Cost per 10,000 covered pixels: hybrid 4 layers (3 textured, 1 untextured) 0.73 ms with the step as one layer, and 2 layers more if the step needs the fallback of section 2.5; fixed light 0.42 ms. Memory 10,752 B (512 B tint, 8,192 B bump, 2,048 B optional mask).
 
 ### 6.10 Glass-like (window, bottle, visor)
 
@@ -491,7 +526,7 @@ For frosted glass add a layer between 1 and 2: a quarter-size blurred copy of th
 
 Fixed-light passes: GT with the streak baked into the tint, then EA. 2 layers.
 
-Cost: hybrid 4 layers, 25.2 / 6.4 / 2.4 ms; frosted 31.5 / 8.0 / 3.0 ms; fixed light 12.6 / 3.2 / 1.2 ms. Memory 24,576 B plus the shared environment textures.
+Cost per 10,000 covered pixels: hybrid 4 layers 0.84 ms; frosted 1.0 ms; fixed light 0.42 ms. Memory 24,576 B plus the shared environment textures.
 
 ## 7. Build order
 
@@ -522,6 +557,15 @@ Each is a small console test with a single pass or fail reading. Everything mark
 | P11 | Does a PAL4 texture times a vertex colour multiply R0 correctly in MODULATE? | M |
 | P12 | Does a mip bias on the mip-mapped environment texture blur by the amount expected, at two distances? | EA, mip-mapped option |
 | P13 | Can one polygon read ACC2 as source and write it as destination at once (square ACC2)? | The power chain |
+
+Probe 09 (`probes/09_bump_layers`) has run P1, P2, P3, P6, P7 and the point-filtered part of P4 on the console. Its result lines are in `wiki/benchmarks.md`, section 12.
+
+- **P1, measured.** A translucent bump polygon multiplies R0 and ACC2 and adds to R0 with no pixel different from the SH-4 model.
+- **P2, measured.** The three channels are equal under DECAL. The bump level is the texel's alpha, not its colour: under MODULATE the layer's colour is the vertex colour alone (a white layer reads `fefefe` at every level), so MODULATE must not be used for a bump multiply. Use DECAL over a black vertex colour, or MODULATE blended by source alpha for a tinted lit layer (within 1 code of the model).
+- **P3, measured.** A K sum above 255 clamps at 255 and does not wrap. Halving the K constants halves the level, within 2 codes.
+- **P4, measured for point filtering only.** Twiddled bump textures of 64 x 64 tiled, 128 x 128 and 256 x 256 match the model exactly with `PVR_FILTER_NONE`. Bilinear and mipmaps were not run.
+- **P6, measured.** A bump polygon in perspective matches the model on every pixel, also with the texture axes swapped. The dome is brightest on the right at Q = 0, the bottom at 64, the left at 128 and the top at 192, with v running down the texture.
+- **P7, measured.** Twelve layers of a strip-built mesh with autosort off land on every pixel with the strips sent in the same order, with rows bottom-up and with vertices reversed. Every layer must send the same triangles.
 
 ## 9. References
 
