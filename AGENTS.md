@@ -76,6 +76,8 @@ No review code. No commit code. No hand over code until code use SH4ZAM, SH4DER-
 
 NO hand-written maths. Library maths good. Library maths fast. Use library.
 
+If a routine exists in SH4ZAM, KOSMOS Maths or SH4DER-PVR, it exists for a good reason: use it. Never swap a library call back to hand-written maths, not even a "simpler" polynomial. SH4ZAM is tuned to the SH-4 pipeline (FIPR, FSRRA, FTRV, dual issue); a guess that hand maths is faster is wrong until measured on the console.
+
 Speed more important than tiny accuracy gain. Dreamcast slow. Dreamcast need all help. Human eye no see tiny difference. No hold up work over tiny mistake in accuracy.
 
 No memcpy. No memset. No pvr_prim. BAD. Use SH4ZAM or other mentioned library replacement.

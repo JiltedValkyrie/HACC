@@ -149,11 +149,6 @@ static inline float hacc_vc_expf_(float p) {
 /* Largest value of a 4-bit colour channel. */
 #define HACC_CLOUD_MAX_4BIT  15.0f
 
-/* Smooth blend weight for noise between two grid points. t must be in 0..1. */
-static inline float hacc_cloud_fade_(float t) {
-    return t * t * (3.0f - 2.0f * t);
-}
-
 /* 8-bit hash of a 2D grid point; the same inputs always give the same value. */
 static inline uint32_t hacc_cloud_hash_(uint32_t x, uint32_t y, uint32_t seed) {
     uint32_t h = x * 374761393u + y * 668265263u + seed * 1442695041u;
@@ -173,8 +168,8 @@ static inline float hacc_cloud_vnoise_(float u, float v, uint32_t period, uint32
     const uint32_t iy = (uint32_t)fy;
     const float tx = fx - (float)ix;
     const float ty = fy - (float)iy;
-    const float sx = hacc_cloud_fade_(tx);
-    const float sy = hacc_cloud_fade_(ty);
+    const float sx = hacc_vc_smoothstepf_(tx, 0.0f, 1.0f);
+    const float sy = hacc_vc_smoothstepf_(ty, 0.0f, 1.0f);
     const uint32_t x0 = ix % period;
     const uint32_t y0 = iy % period;
     const uint32_t x1 = (x0 + 1u) % period;
@@ -313,9 +308,9 @@ static inline float hacc_cloud_vnoise3_(float u, float v, float w, uint32_t per,
     const float tx = fx - (float)ix;
     const float ty = fy - (float)iy;
     const float tz = fz - (float)iz;
-    const float sx = hacc_cloud_fade_(tx);
-    const float sy = hacc_cloud_fade_(ty);
-    const float sz = hacc_cloud_fade_(tz);
+    const float sx = hacc_vc_smoothstepf_(tx, 0.0f, 1.0f);
+    const float sy = hacc_vc_smoothstepf_(ty, 0.0f, 1.0f);
+    const float sz = hacc_vc_smoothstepf_(tz, 0.0f, 1.0f);
     const uint32_t x0 = ix % per;
     const uint32_t y0 = iy % per;
     const uint32_t z0 = iz % per;
