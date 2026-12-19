@@ -417,7 +417,8 @@ static inline void hacc_modvol_submit_rect(pvr_list_t mod_list,
     hacc_sq_bytes_run(&mv1, sizeof(mv1));
 }
 
-/* Submit an untextured 2-parameter modifier-affected quad via store queues. */
+/* Submit an untextured 2-parameter modifier-affected quad via store queues. hdr must sit on
+   32 bytes. */
 static inline void hacc_modvol_sq_rect_pcm(const pvr_poly_mod_hdr_t *hdr,
                                            float x0,
                                            float y0,
@@ -468,7 +469,8 @@ static inline void hacc_modvol_sq_rect_pcm(const pvr_poly_mod_hdr_t *hdr,
     hacc_sq_bytes_run(v, sizeof(v));
 }
 
-/* Submit a textured 2-parameter modifier-affected quad via store queues. */
+/* Submit a textured 2-parameter modifier-affected quad via store queues. hdr must sit on
+   32 bytes. */
 static inline void hacc_modvol_sq_rect_tpcm(const pvr_poly_mod_hdr_t *hdr,
                                             float x0,
                                             float y0,
@@ -594,6 +596,7 @@ static inline void hacc_modvol_tpcm_vtx_(pvr_vertex_tpcm_t *v,
  * lives in the offset colour. hacc_modvol_sq_rect_tpcm has the same layout with both offset
  * colours zero. Sends one header and four 64-byte vertices. The quad covers [x0..x1] x
  * [y0..y1] at depth z, and its corners take the texture coordinates (u0, v0) .. (u1, v1).
+ * hdr must sit on 32 bytes.
  */
 static inline void hacc_modvol_sq_rect_tpcm_oargb(const pvr_poly_mod_hdr_t *hdr,
                                                   float x0,
