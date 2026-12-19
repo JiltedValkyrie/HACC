@@ -69,6 +69,11 @@
 #define VBUF_BYTES          (1024u * 1024u)
 #define OPB_OVERFLOW        3
 
+/* Ink line strength. One doubling is one layer cheaper than two, with lines half as dark. */
+#define INK_GAIN            HACC_CEL_INK_GAIN_2X
+/* The ink goes over the scene in one layer, not two, which saves one more layer. */
+#define INK_MULTIPLY       HACC_CEL_INK_MULTIPLY_ONE_LAYER
+
 #define CAL_FRAMES          16u
 #define CAL_STILL_FRAME     138u
 #define CAL_SIM_FIRST_FRAME 340u
@@ -1240,24 +1245,77 @@ static void submit_cloud_list(const cloud_quad2d_t *arr, uint32_t cnt, uint8_t t
     }
 }
 
+/*
+ * Set when a render-to-texture pass did not end cleanly. Nothing more is rendered and the
+ * program goes to its shutdown.
+ */
+static bool rtt_fatal;
+
+/*
+ * End a render-to-texture pass. If the chip did not finish it, or the tile tables were not
+ * put back, say so the first time, naming the pass, and set rtt_fatal.
+ */
+static void end_rtt_pass(hacc_rtt_pass_t *pass,
+                         const char *name,
+                         uint32_t *cpu_us,
+                         uint32_t *gpu_us) {
+    const char *why = "tile table";
+
+    if (hacc_rtt_end(&cut, pass, cpu_us, gpu_us)) {
+        return;
+    }
+    if (pass->fault == HACC_RTT_FAULT_WAIT) {
+        why = "chip wait";
+    }
+    if (!rtt_fatal) {
+        printf("hacc_anime_fight: pass %s FAILED (%s), shutting down\n", name, why);
+    }
+    rtt_fatal = true;
+}
+
+/* Render-to-texture passes skipped so far because the tile area could not be cut. */
+static uint32_t rtt_refused;
+
+/* Count a pass that hacc_rtt_begin refused, and say so the first time it happens. */
+static void note_rtt_refused(void) {
+    if (rtt_refused == 0u) {
+        printf("hacc_anime_fight: tile cut refused, render-to-texture pass skipped\n");
+    }
+    rtt_refused++;
+}
+
 /* Pass 0: draw the scrolling cloud shader into the small cloud texture. */
 static void render_cloud_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *gpu_us) {
     hacc_rtt_pass_t pass;
 
-    hacc_rtt_begin(&cut, &pass, rtt_cloud, CLOUD_W, CLOUD_H,
-                   CLOUD_TEX_SIDE, CLOUD_TW, CLOUD_TH);
+    if (rtt_fatal) {
+        return;
+    }
+    if (!hacc_rtt_begin(&cut, &pass, rtt_cloud, CLOUD_W, CLOUD_H,
+                        CLOUD_TEX_SIDE, CLOUD_TW, CLOUD_TH)) {
+        note_rtt_refused();
+        hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
+        return;
+    }
     hacc_fx_vol_cloud_emit(&shdr_cloud, (float)CLOUD_W, (float)CLOUD_H,
                            fb->wind_u, fb->wind_v, fb->sun_du, fb->sun_dv,
                            COL_CLD_SKY_ADD, COL_CLD_SUN);
-    hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
+    end_rtt_pass(&pass, "cloud", cpu_us, gpu_us);
 }
 
 /* Pass 1: draw sky, fighters, clouds and effects into the scene texture. */
 static void render_scene_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *gpu_us) {
     hacc_rtt_pass_t pass;
 
-    hacc_rtt_begin(&cut, &pass, rtt_scene, RTT_W, RTT_H,
-                   RTT_TEX_W, RTT_TW, RTT_TH);
+    if (rtt_fatal) {
+        return;
+    }
+    if (!hacc_rtt_begin(&cut, &pass, rtt_scene, RTT_W, RTT_H,
+                        RTT_TEX_W, RTT_TW, RTT_TH)) {
+        note_rtt_refused();
+        hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
+        return;
+    }
 
     pvr_list_begin(PVR_LIST_OP_POLY);
     hacc_sq_rect(&hdr_sky_op, 0.0f, 0.0f, (float)RTT_W, (float)RTT_H * 0.56f, 0.01f,
@@ -1273,7 +1331,7 @@ static void render_scene_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *
     submit_prim_list(&hdr_geom_tr, fb->tr_prims, fb->tr_count);
     pvr_list_finish();
 
-    hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
+    end_rtt_pass(&pass, "scene", cpu_us, gpu_us);
 }
 
 /* Pass 2: run the outline and bloom shader over the scene texture into the post texture. */
@@ -1282,12 +1340,19 @@ static void render_post_rtt(const frame_buf_t *fb, uint32_t *cpu_us, uint32_t *g
     const float du = 1.4f / (float)RTT_TEX_W;
     const float dv = 1.4f / (float)RTT_TEX_H;
 
-    hacc_rtt_begin(&cut, &pass, rtt_post, RTT_W, RTT_H,
-                   RTT_TEX_W, RTT_TW, RTT_TH);
+    if (rtt_fatal) {
+        return;
+    }
+    if (!hacc_rtt_begin(&cut, &pass, rtt_post, RTT_W, RTT_H,
+                        RTT_TEX_W, RTT_TW, RTT_TH)) {
+        note_rtt_refused();
+        hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
+        return;
+    }
     hacc_fx_cel_ink_emit(&shdr_cel, (float)RTT_W, (float)RTT_H,
-                         U_SCENE_MAX, V_SCENE_MAX, du, dv,
+                         U_SCENE_MAX, V_SCENE_MAX, du, dv, INK_GAIN, INK_MULTIPLY,
                          fb->bloom_thr, fb->impact_invert);
-    hacc_rtt_end(&cut, &pass, cpu_us, gpu_us);
+    end_rtt_pass(&pass, "ink", cpu_us, gpu_us);
 }
 
 /*
@@ -1307,6 +1372,9 @@ static void kick_screen_present(const frame_buf_t *fb, bool show_hud, uint32_t *
     uint64_t t0;
     uint64_t t1;
 
+    if (rtt_fatal) {
+        return;
+    }
     t0 = timer_us_gettime64();
     sh4der_pvrx_scene_begin();
 
@@ -1371,6 +1439,9 @@ static void calibrate_pipeline(void) {
         uint64_t tw0;
         uint64_t tw1;
 
+        if (rtt_fatal) {
+            return;
+        }
         vid_waitvbl();
         render_cloud_rtt(&frame_buf[0], &c0, &g0);
         render_scene_rtt(&frame_buf[0], &c1, &g1);
@@ -1453,7 +1524,7 @@ static void snap_story_frame(uint32_t frame_idx, const char *name) {
 
     sim_and_build_frame(frame_idx, &frame_buf[0]);
     hacc_hud_restart_average(&perf_hud);
-    for (i = 0u; i < FULL_WAIT_FRAMES; i++) {
+    for (i = 0u; i < FULL_WAIT_FRAMES && !rtt_fatal; i++) {
         render_cloud_rtt(&frame_buf[0], &c0, &g0);
         render_scene_rtt(&frame_buf[0], &c1, &g1);
         render_post_rtt(&frame_buf[0], &c2, &g2);
@@ -1465,6 +1536,9 @@ static void snap_story_frame(uint32_t frame_idx, const char *name) {
         hacc_hud_sample(&perf_hud, timer_us_gettime64(),
                         c0 + c1 + c2 + c3, g0 + g1 + g2 + g3, FPS_X10_AT_60);
         vid_waitvbl();
+    }
+    if (rtt_fatal) {
+        return;
     }
     vid_waitvbl();
     sh4der_netshot(name);
@@ -1511,7 +1585,7 @@ static void run_20s_parallel_fight(void) {
         uint32_t g3 = 0u;
         pvr_stats_t st;
 
-        if (start_pressed()) {
+        if (start_pressed() || rtt_fatal) {
             break;
         }
         render_cloud_rtt(&frame_buf[cur], &c0, &g0);
@@ -1607,7 +1681,9 @@ int main(void) {
     run_20s_parallel_fight();
 
 cleanup:
-    sh4der_tilecut_end(&cut);
+    if (!rtt_fatal) {
+        sh4der_tilecut_end(&cut);
+    }
     sh4der_pvrx_wait_idle();
     sh4der_pvrx_ta_errors(&ta_now);
     printf("hacc_anime_fight: ta_errs=");

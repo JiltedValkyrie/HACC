@@ -8,8 +8,8 @@ Every number on this page was measured directly on retail Sega Dreamcast hardwar
 
 | Sections | Build the figures were measured on | Runs |
 | --- | --- | --- |
-| 1 | The build of 2026-12-18, just before commit `727f6fd` | Two runs of the screenshot build (`make fight-shot`), which prints the same result lines as the normal build |
-| 2 | The build of 2026-12-18 with the thermal mode's colour clamp held until its render has finished | One run of the screenshot build (`make demo-shot`), which prints the same result lines as the normal build |
+| 1 | The build of 2026-12-18 with the three-tap edge blur, one ink doubling and the one-layer ink multiply | One run of the screenshot build (`make fight-shot`), which prints the same result lines as the normal build |
+| 2 | The build of 2026-12-18 with the three-tap edge blur | One run of the screenshot build (`make demo-shot`), which prints the same result lines as the normal build |
 | 3 and 4 | The build of 2026-12-18, just before commit `727f6fd` | One run of each probe |
 | 5 | Commit `ca82ae1` | One run. The program has changed since: sand, shadows and mist are projected through the transform matrix, and the sand and ridge headers store strips six triangles at a time. Treat every timing row in section 5 as the figure for that older build |
 | 6 | The build of 2026-12-18, just before commit `727f6fd` | Two runs of the screenshot build |
@@ -55,19 +55,19 @@ The section 6 build draws three chosen frames, saves a screenshot of each throug
 
 Two fighters in flat cartoon colours over a cloud backdrop, drawn in four passes each frame. The SH-4 works out the next frame while the chip draws the last pass.
 
-Measured in two runs, both with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 2458` and a clean exit to `dcload-ip`. The pass figures are the program's start-up calibration, which draws pass 3 without the performance display:
+Measured in one run, which ended with `ta_errs = 0 0 0 0 0 0`, `opb_sw = 2458` and a clean exit to `dcload-ip`. The pass figures are the program's start-up calibration, which draws pass 3 without the performance display:
 
 | Metric | Measured (`Holly 2.42`) |
 | --- | --- |
-| Pass 0 (`96 x 64` Volumetric Cloud RTT) | `1558 us` GPU (`46 us` SH-4 submit) |
-| Pass 1 (`192 x 144` 3D Cel-Shaded Arena) | `1642` to `1643 us` GPU (`266` to `267 us` SH-4 submit) |
-| Pass 2 (`192 x 144` Cel-Ink + Aura Bloom RTT) | `5898` to `6056 us` GPU (`44` to `46 us` SH-4 submit) |
-| Pass 3 (`640 x 480` Upscale Present) | `6246` to `6403 us` GPU (`13 us` SH-4 submit) |
-| **Total PVR2 GPU (`4` passes)** | **`15.50 ms`** (`15503` to `15504 us`) |
-| **SH-4 Parallel Sim (overlapped inside Pass 3)** | **`1.25` to `1.26 ms`** (`1253` to `1257 us` — 100% hidden) |
-| **GPU Margin Remaining After SH-4 Sim** | **`5.01` to `5.18 ms`** (`5013` to `5175 us`) |
-| **Total SH-4 TA Submit** | **`0.37 ms`** (`371` to `374 us`) |
-| **Live 20s Run (`1200` frames)** | **`59.9 FPS`** (`20,015` to `20,018 ms`, NTSC `59.94 Hz` lock) |
+| Pass 0 (`96 x 64` Volumetric Cloud RTT) | `1558 us` GPU (`44 us` SH-4 submit) |
+| Pass 1 (`192 x 144` 3D Cel-Shaded Arena) | `1640 us` GPU (`265 us` SH-4 submit) |
+| Pass 2 (`192 x 144` Cel-Ink + Aura Bloom RTT) | `5954 us` GPU (`44 us` SH-4 submit) |
+| Pass 3 (`640 x 480` Upscale Present) | `6246 us` GPU (`13 us` SH-4 submit) |
+| **Total PVR2 GPU (`4` passes)** | **`15.40 ms`** (`15400 us`) |
+| **SH-4 Parallel Sim (overlapped inside Pass 3)** | **`1.25 ms`** (`1250 us` — 100% hidden) |
+| **GPU Margin Remaining After SH-4 Sim** | **`5.02 ms`** (`5019 us`) |
+| **Total SH-4 TA Submit** | **`0.37 ms`** (`368 us`) |
+| **Live 20s Run (`1200` frames)** | **`59.9 FPS`** (`20,018 ms`, NTSC `59.94 Hz` lock) |
 
 The passes use [`effects/volume/vol_cloud.h`](../include/hacc/effects/volume/vol_cloud.h) for the clouds and [`effects/post/cel_ink.h`](../include/hacc/effects/post/cel_ink.h) for the ink lines.
 
@@ -77,12 +77,12 @@ One small 3D scene shown through four screen effects in turn. `224 x 168` tilecu
 
 | Mode (`640 x 480`) | SH-4 CPU Total | SH-4 Shader Pass Only | PVR2 GPU Total | Live Console FPS |
 | --- | --- | --- | --- | --- |
-| `1/4 RAW 3D SCENE` | `730 us` | `0 us` | `6978 us` | `60.1 FPS` (`4,989 ms`) |
-| `2/4 PVR2 NEON GLOW` | `770 us` | `37 us` | `11649 us` | `59.9 FPS` (`5,001 ms`) |
-| `3/4 PVR2 COMIC CEL` | `778 us` | `45 us` | `14988 us` | `59.9 FPS` (`5,001 ms`) |
-| `4/4 PVR2 THERMAL+BLOOM` | `764 us` | `31 us` | `10100 us` | `59.9 FPS` (`5,002 ms`) |
+| `1/4 RAW 3D SCENE` | `734 us` | `0 us` | `6820 us` | `60.0 FPS` (`4,994 ms`) |
+| `2/4 PVR2 NEON GLOW` | `773 us` | `37 us` | `12452 us` | `60.0 FPS` (`4,995 ms`) |
+| `3/4 PVR2 COMIC CEL` | `772 us` | `39 us` | `13266 us` | `60.0 FPS` (`4,998 ms`) |
+| `4/4 PVR2 THERMAL+BLOOM` | `766 us` | `33 us` | `10098 us` | `60.0 FPS` (`4,999 ms`) |
 
-The GPU total is three passes added together: the 3D scene (`561 us`), the effect (`0`, `4824`, `8011` and `3254 us` for the four modes) and the stretch to the screen (`6264` to `6417 us`, which differs from mode to mode although the stretch itself is the same).
+The GPU total is three passes added together: the 3D scene (`560` to `561 us`), the effect (`0`, `5632`, `6446` and `3255 us` for the four modes) and the stretch to the screen (`6259` to `6282 us`).
 
 The thermal mode recolours the picture with the chip's colour clamp, which costs no extra GPU time: the clamp is a chip setting, not another layer.
 

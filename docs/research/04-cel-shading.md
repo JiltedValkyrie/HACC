@@ -12,22 +12,25 @@ per-face shading, no CPU fallback. Everything below is rated by what the PowerVR
 | Three-band ramp and rim | `include/hacc/effects/material/cel_shade.h:82-99` (`hacc_cel_shade_rgb`) | The SH-4 picks a band colour from N.L and a rim colour from N.V, one colour per vertex or face | No. SH-4 shading |
 | Palette ramp | `cel_shade.h:109-147` (`hacc_fx_cel_lut_*`), `math/lut_pal.h:128-141` (`hacc_lut_fill_cel`) | An 8-bit paletted texture drawn through a grey stepped palette bank | Yes, but unused (see bugs) |
 | Inverted-hull outline | `material/cel_outline.h:34-41` (`hacc_outline_extrude_vtx`), `:50-74` (headers) | The SH-4 pushes each vertex along its normal. Headers cull clockwise faces | Extrusion is SH-4 work |
-| Screen ink | `post/cel_ink.h:54-82` | Scene minus a two-tap blur, times 4, inverted, multiplied onto the scene. Then a glow pass | Yes |
-| Neon edge | `post/neon_edge.h:51-70` | Same edge maths, tinted | Yes |
+| Screen ink | `post/cel_ink.h:79-118` | Scene minus a three-tap blur, times 2 or 4 (the ink gain), inverted and multiplied onto the scene in two layers or in one. Then a glow pass, skipped when the glow threshold is white | Yes |
+| Neon edge | `post/neon_edge.h:47-66` | Same edge maths, tinted | Yes |
 | Step comparator | `math/compare.h:28-54` | Inverted colour clamp: a step | Yes, never used for toon |
 
 Demo use: `anime_fight_60fps` draws flat colours per triangle with `PVR_SHADE_FLAT`
-(`main.c:305`) and runs `hacc_fx_cel_ink_emit` as pass 2 (`main.c:1190`).
+(`main.c:330`) and runs `hacc_fx_cel_ink_emit` as pass 2 (`main.c:1315`), with ink gain 2X
+and the one-layer multiply.
 `heavenly_warrior_60fps` calls `hacc_cel_shade_rgb` per face (`main.c:407`) and builds its
 outline with `hacc_outline_extrude_vtx` per cube corner (`main.c:570`). Both are SH-4 shading
 and SH-4 extrusion, so both break the new rule. `shader_demo_60fps` uses `cel_ink` only,
-with white bloom threshold (`main.c:447`).
+with ink gain 4X, the two-layer multiply and a white bloom threshold (`main.c:472`).
 
 ## 2. What it costs (from `wiki/benchmarks.md`)
 
-`cel_ink_emit` is 1 opaque layer plus 14 translucent layers (count from `cel_ink.h:63-81`).
-It ran at 192 x 144 (27,648 px) in 5,901 us. That is 5,901 us / (27,648 x 15) = 14.2 ns per
-pixel per layer, including the pass overhead. I use 14 ns per pixel-layer below.
+In the anime fight `cel_ink_emit` is 1 opaque layer plus 13 translucent layers: 3 blur taps,
+3 for the subtract, 1 doubling, 1 multiply and 5 for the glow (count from `cel_ink.h:90-117`).
+It ran at 192 x 144 (27,648 px) in 5,954 us. That is 5,954 us / (27,648 x 14) = 15.4 ns per
+pixel per layer, including the pass overhead. The estimates below use 14 ns per pixel-layer,
+so they are about a tenth low.
 Estimates, not measurements:
 
 | Size | One layer |
@@ -36,22 +39,26 @@ Estimates, not measurements:
 | 320 x 240 | 1.08 ms |
 | 640 x 480 | 4.3 ms (the 640 x 480 present pass measured 6.2 ms, about 20 ns/px) |
 
-Ink alone (without the glow) is 10 layers: 3.9 ms at 192 x 144. The glow is the other 5.
+Ink alone (without the glow) is 9 layers with one doubling and the one-layer multiply, about
+3.5 ms at 192 x 144, and 11 layers with two doublings and the two-layer multiply. The glow is
+5 more.
 So a full-screen layer at 640 x 480 is out of budget; edge work stays at 192 x 144 or 320 x 240.
 
 ## 3. Findings and bugs in the existing code
 
-1. **Blind direction in the ink.** `hacc_math_blur2_to_r1` (`math/sample.h:157-170`) samples
-   at (-du,-dv) and (+du,+dv). With du = dv that is one diagonal. An edge that runs along that
-   diagonal gives the same value on both taps, so the ink is zero. Lines at that angle vanish.
-   Same bug in `neon_edge.h`.
+1. **Blind direction of a two-tap blur (resolved).** `hacc_math_blur2_to_r1`
+   (`math/sample.h:179`) samples at (-du,-dv) and (+du,+dv). With du = dv that is one diagonal.
+   An edge that runs along that diagonal gives the same value on both taps, so an ink made
+   from it is zero and lines at that angle vanish. `cel_ink.h` and `neon_edge.h` use
+   `hacc_math_blur3_to_r1` (`math/sample.h:231`): three taps 120 degrees apart, which has no
+   such direction.
 2. **One-sided edges.** R0 = max(scene - blur, 0) only fires on the brighter side of an edge.
    Fine for a line along a silhouette against a dark sky, wrong for a dark object on a bright
    sky: the line lands on the sky.
 3. **Luminance is the wrong edge source for toon.** Every cel band boundary is a luminance
    step, so the ink draws lines inside the shading, and two neighbours with equal luma get no
    line at all. Toon ink should come from depth, material or painted lines, not from shading.
-4. **Soft, fat lines.** The ink is made at 192 x 144 with a 1.4 texel offset (`main.c:1186`)
+4. **Soft, fat lines.** The ink is made at 192 x 144 with a 1.4 texel offset (`main.c:1306`)
    and then bilinear-stretched to 640 x 480. A line is about 4.7 px wide with a soft edge.
    The weight also changes with contrast (gain x4 then clamp), so faint edges are thin.
 5. **`hacc_outline_cfg_t` is unused** (`cel_outline.h:23-27`). `max_dist` and `ink_argb` do
@@ -96,10 +103,14 @@ So a full-screen layer at 640 x 480 is out of budget; edge work stays at 192 x 1
 translucent full-screen layers. Costs are estimates at 14 ns per pixel-layer.
 
 ### 1. Close the ink blind spot (rank 1: biggest visible fix, trivial)
-- Plan: replace `blur2` (2 taps) with a four-tap blur: taps at (-d,-d), (+d,+d), (+d,-d),
-  (-d,+d), each weighted 0x40, accumulated into ACC2 with `hdr_acc2_mod_load` once and
-  `hdr_acc2_mod_add` three times (all already in `hacc_sampler_t`).
-- Cost: +2 layers. 192 x 144: +0.78 ms. 320 x 240: +2.2 ms.
+- Status: in the code as `hacc_math_blur3_to_r1`. Three taps 120 degrees apart at 1.5 times
+  (du, dv), weighted 0x56, 0x55 and 0x55 (sum 0x100), accumulated into ACC2 with
+  `hdr_acc2_mod_load` once and `hdr_acc2_mod_add` twice. The pixel lies inside the triangle
+  of the taps, so an edge at any angle puts at least one tap on its far side.
+- A four-tap blur (taps at (-d,-d), (+d,+d), (+d,-d), (-d,+d), each weighted 0x40) also
+  closes the blind spot but costs one layer more, which the 60 fps frame of the fight and
+  the comic mode does not have.
+- Cost: +1 layer over two taps.
 - VRAM: none. SH-4 need: none.
 - Ref: https://roystan.net/articles/outline-shader/ (Roberts cross, four diagonal taps)
 

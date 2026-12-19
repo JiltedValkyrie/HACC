@@ -26,8 +26,8 @@ Measured numbers this model comes from (SH4DER-PVR `wiki/hardware/ledger-pvr.md`
 | Translucent RGB565 twiddled bilinear layer, 640 x 480 | 3,989 us (13 ns a pixel) | PVR-006 |
 | A target pass costs a floor of about 3.2 ms unless drawn through only the tiles it covers | 344 us against 3,256 us for the same picture | PVR-092, PVR-156 |
 | Texture shrunk 16 times with no mipmaps | 21 times slower than 1:1 | PVR-008 |
-| HACC bloom chain passes 96x64, 48x32, 24x16, 12x8 | 813, 248, 92, 50 us | HACC benchmarks section 5 |
-| HACC cloud pass at 96 x 64 | 1,557 us for about 13 layers (the three-layer subtracts counted) | HACC benchmarks section 1 |
+| HACC bloom chain passes 96x64, 48x32, 24x16, 12x8 | 812, 249, 91, 51 us | HACC benchmarks section 5 |
+| HACC cloud pass at 96 x 64 | 1,558 us for about 13 layers (the three-layer subtracts counted) | HACC benchmarks section 1 |
 
 Model for a pass drawn through its tiles only (tilecut):
 
@@ -38,12 +38,12 @@ Model for a pass drawn through its tiles only (tilecut):
 - At 160 x 120 (19,200 px): 0.19 ms flat, 0.25 ms textured.
 - At 96 x 64 (6,144 px): 0.06 ms flat, 0.08 ms textured.
 
-Check against HACC: the bloom 96 x 64 pass (813 us) works out to about 9 textured layers, which fits its blur taps. The cloud pass is about 13 layers once its three-layer subtracts are counted, which the model puts near 0.8 ms against 1.56 ms measured. Per-polygon setup, bilinear noise reads and the render-target write-out are the likely extra cost. A noise texture shrunk without mipmaps (PVR-008) is another candidate. Neither is proven. See [05-cloud-ocean-speed.md](05-cloud-ocean-speed.md).
+Check against HACC: the bloom 96 x 64 pass (812 us) works out to about 9 textured layers, which fits its blur taps. The cloud pass is about 13 layers once its three-layer subtracts are counted, which the model puts near 0.8 ms against 1.56 ms measured. Per-polygon setup, bilinear noise reads and the render-target write-out are the likely extra cost. A noise texture shrunk without mipmaps (PVR-008) is another candidate. Neither is proven. See [05-cloud-ocean-speed.md](05-cloud-ocean-speed.md).
 
 Two consequences used throughout:
 
 1. Anything that needs many layers must run in a small render target, and the result is brought up to screen size once. Eight additive layers at 640 x 480 would cost about 32 ms. The same eight at 96 x 64 cost about 0.7 ms.
-2. All effects that work in the low-resolution frame share one upscale. HACC's final 640 x 480 present pass measures 6.17 ms with the HUD, so effects should go before that pass, not after it.
+2. All effects that work in the low-resolution frame share one upscale. HACC's final 640 x 480 present pass measures 6.40 ms with the HUD, so effects should go before that pass, not after it.
 
 Depth source that several effects share (the "depth image"):
 
@@ -279,7 +279,7 @@ Every cost is an ESTIMATE until measured on the console.
 Fill-rate figures come from two sources.
 
 - SH4DER-PVR `wiki/limits/budgets.md` (measured, PVR-002, PVR-004): one full-screen translucent layer costs about 3.1 ms at 640 x 480 and about 0.77 ms at 320 x 240.
-- HACC `wiki/benchmarks.md`: the 96 x 64 cloud pass is 1557 us for about 11 layers, which is about 0.14 ms a layer. So a small pass has a fixed cost per layer of roughly 0.08 ms on top of the pixel cost.
+- HACC `wiki/benchmarks.md`: the 96 x 64 cloud pass is 1558 us for about 11 layers, which is about 0.14 ms a layer. So a small pass has a fixed cost per layer of roughly 0.08 ms on top of the pixel cost.
 
 Assumed layer cost: `0.08 ms + 3.1 ms x (pixels / 307200)`.
 
@@ -327,7 +327,7 @@ Edge pass, one sided so the line lands on the far side of the silhouette:
 Registers: R0 and R1 only. Render targets: depth `%r3` (RGB565 grey, `h + 2` rows for the PVR-021 hold-back), edge result can stay on chip.
 
 Layers: 2 (blur) + 3 (sub) + 2 (gain) + 2 (apply) = 9, or 7 with the destination-factor trick.
-Plus the depth pass: a re-draw of the scene as black polygons. Estimate 1.7 ms at 192 x 144 (the arena pass measured 1664 us with lighting and textures, so this is a safe upper bound).
+Plus the depth pass: a re-draw of the scene as black polygons. Estimate 1.7 ms at 192 x 144 (the arena pass measured 1642 us with lighting and textures, so this is a safe upper bound).
 
 | Resolution | Edge layers | Depth pass | Total (estimate) |
 |---|---|---|---|

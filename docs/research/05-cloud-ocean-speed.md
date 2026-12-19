@@ -15,16 +15,16 @@ Rule used below: GPU ms = pixels x layers / 99,000.
   drawn up to the screen as one texture.
 - Layers in hacc_fx_vol_cloud_emit (vol_cloud.h:622-646): 1 opaque + noise add 1 + subtract 3 + double 1 + sun-side
   load 1 + add 1 + subtract 3 + multiply 1 + sky add 1 = about 13 (the subtract is 3 layers: ARCHITECTURE.md section 3.2).
-- Fill estimate: 6,144 x 13 = 79,900 px-layers = 0.81 ms. Measured: 1,557 us GPU, 49 us SH-4 submit
+- Fill estimate: 6,144 x 13 = 79,900 px-layers = 0.81 ms. Measured: 1,558 us GPU, 46 us SH-4 submit
   (benchmarks.md). The 2x gap is per-polygon and tile setup, bilinear texture fetch and the render-texture write-out.
 - The SH-4 sends about 13 rectangles (13 x 32-byte store-queue packets, a few hundred bytes). No per-pixel SH-4 work.
 
 ## HACC bloom (benchmarks.md section 5, bloom_wide.h)
 - Passes 0 to 4: 96x64, 48x32, 24x16, 12x8, 48x32 = 6,144 + 1,536 + 384 + 96 + 1,536 = 9,696 px per layer set.
   Measured 1.33 ms total GPU for the five passes. Tiny render textures make it cheap.
-- The expensive part is the final 640 x 480 pass: 22.29 ms GPU (HUD discount 472 us), about 7 full-screen layers
-  (22.29 / 3.11). The whole demo runs 29.9 FPS, not 60.
-- Raw 640 x 480 pass alone: 11.48 ms GPU (about 3.7 layers). The anime fight present pass: 6.17 ms (about 2 layers).
+- The expensive part is the final 640 x 480 pass: 22.26 ms GPU (HUD discount 399 us), about 7 full-screen layers
+  (22.26 / 3.11). The whole demo runs 29.9 FPS, not 60.
+- Raw 640 x 480 pass alone: 11.48 ms GPU (about 3.7 layers). The anime fight present pass: 6.40 ms (about 2 layers).
 
 So: HACC is fast when the work runs at 96 x 64 to 192 x 144 and is then upscaled, and slow (22 ms) when it runs
 at native 640 x 480. HACC pays the same 3.1 ms per full-screen layer as anyone.
@@ -76,15 +76,15 @@ at native 640 x 480. HACC pays the same 3.1 ms per full-screen layer as anyone.
 1. The true piece: in the SH4DER demos the PVR does wait on the SH-4. The SH-4 spends most of the frame (an
    estimated 26 ms for the cloud march, most of 125 ms for the ocean) producing pixels or vertices, and the
    PVR, which would finish in 3 to 9 ms, sits idle until the data arrives. HACC removes that: the SH-4 only sends
-   a few dozen rectangles (49 us submit for the cloud, 339 us for the arena).
+   a few dozen rectangles (46 us submit for the cloud, 266 us for the arena).
 2. The real cause is where the pixels are made. SH4DER builds a cloud with the SH-4 (per-pixel ray marching, 16+
    steps) and a sea with the SH-4 (per-vertex shading of 11.7k vertices, plus a 16k-cell shadow sweep). The SH-4
    has about 200 M cycles a second against Holly's 99 M blended pixels a second, so per-pixel work on
    the SH-4 is a bad trade. HACC lets Holly's blend unit do the per-pixel work.
 3. The second cause is size. HACC cloud and bloom run at 96 x 64 and similar, about 6k pixels per layer, then
    upscale. One 640 x 480 layer is 307k pixels, 50 times more. HACC's own native 640 x 480 bloom pass takes
-   22.29 ms (benchmarks.md section 5), so HACC is not fast when it works at full resolution.
-4. Overlap is not the difference. HACC's SH-4/PVR overlap (ARCHITECTURE.md section 6) hides 1.57 ms of SH-4 work.
+   22.26 ms (benchmarks.md section 5), so HACC is not fast when it works at full resolution.
+4. Overlap is not the difference. HACC's SH-4/PVR overlap (ARCHITECTURE.md section 6) hides 1.25 ms of SH-4 work.
    That helps, but it is tiny next to a 26 ms march. SH4DER also overlaps the march with the previous frame's
    render; its problem is that the march is longer than the render, so overlap cannot hide it.
 

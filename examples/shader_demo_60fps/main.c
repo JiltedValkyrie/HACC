@@ -424,11 +424,57 @@ static void record_pass_stats(uint64_t t0,
     }
 }
 
+/*
+ * Set when a render-to-texture pass did not end cleanly. Nothing more is rendered and the
+ * program goes to its shutdown.
+ */
+static bool rtt_fatal;
+
+/*
+ * End a render-to-texture pass. If the chip did not finish it, or the tile tables were not
+ * put back, say so the first time, naming the pass, and set rtt_fatal.
+ */
+static void end_rtt_pass(hacc_rtt_pass_t *pass,
+                         const char *name,
+                         uint32_t *cpu_us,
+                         uint32_t *gpu_us) {
+    const char *why = "tile table";
+
+    if (hacc_rtt_end(&cut, pass, cpu_us, gpu_us)) {
+        return;
+    }
+    if (pass->fault == HACC_RTT_FAULT_WAIT) {
+        why = "chip wait";
+    }
+    if (!rtt_fatal) {
+        printf("pvr_shader_demo: pass %s FAILED (%s), shutting down\n", name, why);
+    }
+    rtt_fatal = true;
+}
+
+/* Render-to-texture passes skipped so far because the tile area could not be cut. */
+static uint32_t rtt_refused;
+
+/* Count a pass that hacc_rtt_begin refused, and say so the first time it happens. */
+static void note_rtt_refused(void) {
+    if (rtt_refused == 0u) {
+        printf("hacc_demo_60fps: tile cut refused, render-to-texture pass skipped\n");
+    }
+    rtt_refused++;
+}
+
 /* Pass 1: draw the sky, floor, sphere and cube into the scene texture. */
 static void render_scene_rtt(float angle, uint32_t *cpu_us_out, uint32_t *gpu_us_out) {
     hacc_rtt_pass_t pass;
 
-    hacc_rtt_begin(&cut, &pass, rtt_scene, RTT_W, RTT_H, RTT_TEX_W, RTT_TW, RTT_TH);
+    if (rtt_fatal) {
+        return;
+    }
+    if (!hacc_rtt_begin(&cut, &pass, rtt_scene, RTT_W, RTT_H, RTT_TEX_W, RTT_TW, RTT_TH)) {
+        note_rtt_refused();
+        hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
+        return;
+    }
     pvr_list_begin(PVR_LIST_OP_POLY);
     hacc_sq_rect(&hdr_sky, 0.0f, 0.0f, (float)RTT_W, (float)RTT_H, 0.01f,
                  0.0f, 0.0f, 1.0f, 1.0f, COL_SKY_TOP, COL_SKY_BOT);
@@ -436,7 +482,7 @@ static void render_scene_rtt(float angle, uint32_t *cpu_us_out, uint32_t *gpu_us
     draw_lit_sphere(angle);
     draw_orbit_cube(angle);
     pvr_list_finish();
-    hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
+    end_rtt_pass(&pass, "scene", cpu_us_out, gpu_us_out);
 }
 
 /* Pass 2: run the post effect of mode over the scene texture into the post texture. */
@@ -446,16 +492,24 @@ static void render_post_rtt(enum demo_mode mode, uint32_t *cpu_us_out, uint32_t 
     const float h = (float)RTT_H;
     const float d = POST_TAP_TEXELS / (float)RTT_TEX_W;
 
-    hacc_rtt_begin(&cut, &pass, rtt_post, RTT_W, RTT_H, RTT_TEX_W, RTT_TW, RTT_TH);
+    if (rtt_fatal) {
+        return;
+    }
+    if (!hacc_rtt_begin(&cut, &pass, rtt_post, RTT_W, RTT_H, RTT_TEX_W, RTT_TW, RTT_TH)) {
+        note_rtt_refused();
+        hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
+        return;
+    }
     if (mode == MODE_NEON) {
         hacc_fx_neon_edge_emit(&shdr_neon, w, h, U_MAX, V_MAX, d, d, COL_NEON_TINT);
     } else if (mode == MODE_COMIC) {
-        hacc_fx_cel_ink_emit(&shdr_comic, w, h, U_MAX, V_MAX, d, d, HACC_COL_WHITE, 0);
+        hacc_fx_cel_ink_emit(&shdr_comic, w, h, U_MAX, V_MAX, d, d, HACC_CEL_INK_GAIN_4X,
+                             HACC_CEL_INK_MULTIPLY_TWO_LAYER, HACC_COL_WHITE, false);
     } else if (mode == MODE_THERMAL) {
         hacc_fx_thermal_emit(&shdr_therm, w, h, U_MAX, V_MAX,
                              CLAMP_THERM_LO, CLAMP_THERM_HI, COL_BRIGHT_THR);
     }
-    hacc_rtt_end(&cut, &pass, cpu_us_out, gpu_us_out);
+    end_rtt_pass(&pass, "post effect", cpu_us_out, gpu_us_out);
     if (mode == MODE_THERMAL) {
         /* The render has finished, so the clamp the thermal pass set can be opened. */
         hacc_fx_thermal_end();
@@ -481,6 +535,9 @@ static void render_screen_present(enum demo_mode mode,
     uint64_t t0;
     uint64_t t1;
 
+    if (rtt_fatal) {
+        return;
+    }
     t0 = timer_us_gettime64();
     sh4der_pvrx_scene_begin();
 
@@ -547,6 +604,9 @@ static void calibrate_modes(void) {
             uint32_t c3 = 0u;
             uint32_t g3 = 0u;
 
+            if (rtt_fatal) {
+                return;
+            }
             vid_waitvbl();
             render_scene_rtt(SHOT_ANGLE, &c1, &g1);
             if (m != MODE_RAW) {
@@ -626,7 +686,7 @@ static void snap_full_mode(enum demo_mode mode, const char *name) {
     const uint32_t fps10 = estimate_fps_x10(timings[mode].gpu_us);
 
     hacc_hud_restart_average(&perf_hud);
-    for (i = 0u; i < FULL_WAIT_FRAMES; i++) {
+    for (i = 0u; i < FULL_WAIT_FRAMES && !rtt_fatal; i++) {
         render_scene_rtt(SHOT_ANGLE, &c1, &g1);
         if (mode != MODE_RAW) {
             render_post_rtt(mode, &c2, &g2);
@@ -634,6 +694,9 @@ static void snap_full_mode(enum demo_mode mode, const char *name) {
         render_screen_present(mode, true, &c3, &g3);
         hacc_hud_sample(&perf_hud, timer_us_gettime64(), c1 + c2 + c3, g1 + g2 + g3, fps10);
         vid_waitvbl();
+    }
+    if (rtt_fatal) {
+        return;
     }
     vid_waitvbl();
     sh4der_netshot(name);
@@ -667,7 +730,7 @@ static void run_live_showcase(void) {
             uint32_t c3 = 0u;
             uint32_t g3 = 0u;
 
-            if ((ctrl & CTRL_QUIT) != 0u) {
+            if ((ctrl & CTRL_QUIT) != 0u || rtt_fatal) {
                 quit_all = true;
                 break;
             }
@@ -762,7 +825,9 @@ int main(void) {
     run_live_showcase();
 
 cleanup:
-    sh4der_tilecut_end(&cut);
+    if (!rtt_fatal) {
+        sh4der_tilecut_end(&cut);
+    }
     hacc_clamp_open();
     sh4der_pvrx_wait_idle();
     sh4der_pvrx_ta_errors(&ta_now);

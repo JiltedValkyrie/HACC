@@ -13,12 +13,12 @@ One small 3D scene (a striped sphere, a coloured cube and a checkered floor) sho
 | `1/4 RAW 3D SCENE` | `2/4 PVR2 NEON GLOW` (`include/hacc/effects/post/neon_edge.h`) |
 | :---: | :---: |
 | ![Shader showcase, raw scene](../docs/media/raw-60.png) | ![Shader showcase, neon glow](../docs/media/neon-60.png) |
-| The scene with no effect. On screen: `CPU 0.6ms  GPU 6.9ms`, `RAM 0.4/16M  VRAM 3.7/8M  60FPS`. | Only the outlines of the shapes are left, glowing green and blue on black. On screen: `CPU 0.7ms  GPU 11.8ms`, `RAM 1.0/16M  VRAM 3.7/8M  60FPS`. |
+| The scene with no effect. On screen: `CPU 0.6ms  GPU 6.9ms`, `RAM 0.4/16M  VRAM 3.7/8M  60FPS`. | Only the outlines of the shapes are left, glowing green and blue on black. On screen: `CPU 0.7ms  GPU 12.6ms`, `RAM 1.0/16M  VRAM 3.7/8M  60FPS`. |
 
 | `3/4 PVR2 COMIC CEL` (`include/hacc/effects/post/cel_ink.h`) | `4/4 PVR2 THERMAL+BLOOM` (`include/hacc/effects/post/thermal.h`) |
 | :---: | :---: |
 | ![Shader showcase, comic cel](../docs/media/comic-60.png) | ![Shader showcase, thermal and bloom](../docs/media/thermal-60.png) |
-| Dark ink lines are drawn around the cube and along the edges of the floor squares. On screen: `CPU 0.7ms  GPU 14.9ms`, `RAM 1.0/16M  VRAM 3.7/8M  60FPS`. | The scene is redrawn in false colour, the way a heat camera shows it: the sky turns magenta, the floor squares turn red and yellow-green, and the sphere's stripes become bands of yellow, violet and magenta. The performance display's box is half see-through, so the magenta sky behind it shows through as purple. On screen: `CPU 0.7ms  GPU 10.2ms`, `RAM 1.0/16M  VRAM 3.7/8M  60FPS`. |
+| Dark ink lines are drawn around the sphere and the cube, along the sphere's stripes and along the edges of the floor squares. On screen: `CPU 0.7ms  GPU 13.3ms`, `RAM 1.0/16M  VRAM 3.7/8M  60FPS`. | The scene is redrawn in false colour, the way a heat camera shows it: the sky turns magenta, the floor squares turn red and yellow-green, and the sphere's stripes become bands of yellow, violet and magenta. The performance display's box is half see-through, so the magenta sky behind it shows through as purple. On screen: `CPU 0.7ms  GPU 10.2ms`, `RAM 1.0/16M  VRAM 3.7/8M  60FPS`. |
 
 ## Anime fight (`examples/anime_fight_60fps/main.c`)
 
@@ -27,12 +27,12 @@ Two cartoon-shaded fighters in a cloud sky, in a 20-second sequence of five acts
 | `ACT 1: POWER UP & CLASH` | `ACT 2: VOLUMETRIC CLOUD FIGHT` |
 | :---: | :---: |
 | ![Anime fight, act 1](../docs/media/hacc-fight-clash.png) | ![Anime fight, act 2](../docs/media/hacc-fight-clouds.png) |
-| The two fighters meet in a bright flash, with speed lines running out from the middle of the screen. On screen: `CPU 0.3ms  GPU 15.5ms`, `RAM 0.5/16M  VRAM 3.8/8M  60FPS`. | The fighters fly side by side between cloud layers. On screen: `CPU 0.3ms  GPU 15.0ms`, `RAM 1.1/16M  VRAM 3.8/8M  60FPS`. |
+| The two fighters meet in a bright flash, with speed lines running out from the middle of the screen. On screen: `CPU 0.4ms  GPU 15.4ms`, `RAM 0.5/16M  VRAM 3.8/8M  60FPS`. | The fighters fly side by side between cloud layers. On screen: `CPU 0.3ms  GPU 15.1ms`, `RAM 1.1/16M  VRAM 3.8/8M  60FPS`. |
 
 | `ACT 4: MEGA FACE PUNCH!` | `ACT 5: CLOUD-SMASH FINISH` |
 | :---: | :---: |
 | ![Anime fight, act 4](../docs/media/hacc-fight-punch.png) | ![Anime fight, act 5](../docs/media/hacc-fight-knockback.png) |
-| A close-up of the punch landing, with a white impact burst. On screen: `CPU 0.3ms  GPU 15.2ms`, `RAM 1.1/16M  VRAM 3.8/8M  60FPS`. | One fighter is knocked far into the distance, inside a ring-shaped shock wave. On screen: `CPU 0.3ms  GPU 14.7ms`, `RAM 1.1/16M  VRAM 3.8/8M  60FPS`. |
+| A close-up of the punch landing, with a white impact burst. On screen: `CPU 0.3ms  GPU 15.3ms`, `RAM 1.1/16M  VRAM 3.8/8M  60FPS`. | One fighter is knocked far into the distance, inside a ring-shaped shock wave. On screen: `CPU 0.3ms  GPU 14.8ms`, `RAM 1.1/16M  VRAM 3.8/8M  60FPS`. |
 
 There is no picture of act 3 (Ki Blast Counter); the screenshot build does not save one.
 

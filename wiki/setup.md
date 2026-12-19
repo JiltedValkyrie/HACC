@@ -15,14 +15,14 @@ make test-host
 This does two things:
 
 1. It runs [`tools/check_forbidden_calls.py`](../tools/check_forbidden_calls.py), first on its own built-in samples and then on the source tree. The check fails if code under `include/`, `examples/`, `probes/` or `tests/` calls `memcpy`, `memmove`, `memset`, `pvr_prim` or a `<math.h>` function.
-2. It compiles [`tests/test_hacc_asm.c`](../tests/test_hacc_asm.c) into `build/test_hacc_asm` and runs it.
+2. It compiles [`tests/test_hacc_asm.c`](../tests/test_hacc_asm.c) and [`tests/test_hacc_dc_stub.c`](../tests/test_hacc_dc_stub.c) into `build/test_hacc_asm` and runs it.
 
 A passing run ends with these lines (the file count grows as files are added):
 
 ```text
 check_forbidden_calls: self-test 12/12 pass
 check_forbidden_calls: 38 files scanned, 0 forbidden calls, allowance 0
-test_hacc_asm: ALL 11 SUITES PASS
+test_hacc_asm: ALL 13 SUITES PASS
 ```
 
 `make check-forbidden` runs step 1 by itself.

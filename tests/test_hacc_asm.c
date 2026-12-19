@@ -581,6 +581,60 @@ static uint32_t test_toon_and_cloud(void) {
     return errs;
 }
 
+/* Frames fed to the HUD before and after the scene changes. */
+#define TEST_HUD_OLD_CPU_US 9000u
+#define TEST_HUD_NEW_CPU_US 5000u
+#define TEST_HUD_OLD_GPU_US 30300u
+#define TEST_HUD_NEW_GPU_US 10300u
+#define TEST_HUD_DISCOUNT_US 300u
+
+/* Defined in test_hacc_dc_stub.c, which is built as if for the Dreamcast. */
+uint32_t test_thermal_end(void);
+
+/*
+ * After hacc_hud_restart_average the frames of the old scene are dropped, the next frame
+ * updates the display by itself, and the figure shown uses only new frames.
+ */
+static uint32_t test_hud_restart_average(void) {
+    hacc_hud_t hud;
+    uint32_t errs = 0u;
+
+    hacc_hud_reset(&hud);
+    hacc_hud_set_gpu_discount(&hud, TEST_HUD_DISCOUNT_US);
+    hacc_hud_sample_mem(&hud, 100000ULL, TEST_HUD_OLD_CPU_US, TEST_HUD_OLD_GPU_US, 400u,
+                        3072u, 16384u, 2048u, 8192u);
+    hacc_hud_sample_mem(&hud, 150000ULL, TEST_HUD_OLD_CPU_US, TEST_HUD_OLD_GPU_US, 400u,
+                        3072u, 16384u, 2048u, 8192u);
+    if (hud.acc_frames != 1u) {
+        printf("FAIL hud restart: a frame inside the update window is not kept\n");
+        errs++;
+    }
+
+    hacc_hud_restart_average(&hud);
+    if (hud.acc_frames != 0u || hud.acc_cpu_us != 0u || hud.acc_gpu_us != 0u ||
+        hud.last_update_us != 0ULL) {
+        printf("FAIL hud restart does not clear the running totals\n");
+        errs++;
+    }
+    if (hud.hist_count != 1u || hud.gpu_discount_us != TEST_HUD_DISCOUNT_US) {
+        printf("FAIL hud restart clears the graph or the discount\n");
+        errs++;
+    }
+
+    if (!hacc_hud_sample_mem(&hud, 160000ULL, TEST_HUD_NEW_CPU_US, TEST_HUD_NEW_GPU_US, 400u,
+                             3072u, 16384u, 2048u, 8192u)) {
+        printf("FAIL hud restart: the next frame does not update the display\n");
+        errs++;
+    }
+    if (hud.last_cpu_us != TEST_HUD_NEW_CPU_US ||
+        hud.last_gpu_us != TEST_HUD_NEW_GPU_US - TEST_HUD_DISCOUNT_US ||
+        hud.hist_count != 2u) {
+        printf("FAIL hud restart: the figure still holds frames of the old scene\n");
+        errs++;
+    }
+    return errs;
+}
+
 int main(void) {
     uint32_t errs = 0u;
 
@@ -599,9 +653,15 @@ int main(void) {
     errs += test_asm_text_programs();
     errs += test_asm_text_errors();
 
+    /* Test 12: the HUD average restarts when the scene changes */
+    errs += test_hud_restart_average();
+
+    /* Test 13: the thermal pass leaves the clamp set and its end call opens it */
+    errs += test_thermal_end();
+
     if (errs != 0u) {
         return 1;
     }
-    printf("test_hacc_asm: ALL 11 SUITES PASS\n");
+    printf("test_hacc_asm: ALL 13 SUITES PASS\n");
     return 0;
 }

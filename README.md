@@ -33,7 +33,7 @@ make test-host
 This first runs [`tools/check_forbidden_calls.py`](tools/check_forbidden_calls.py), which fails if library, demo or test code calls `memcpy`, `memmove`, `memset`, `pvr_prim` or a `<math.h>` function. It then builds and runs the test, which ends with:
 
 ```
-test_hacc_asm: ALL 11 SUITES PASS
+test_hacc_asm: ALL 13 SUITES PASS
 ```
 
 ### Build the Dreamcast programs
@@ -139,7 +139,7 @@ Outside `include/`:
 
 ## Measured on a console
 
-The figures in this section were measured on a retail Dreamcast (chip revision Holly 2.42). The anime fight and the shader showcase were each run twice; where the two runs differ, both values are shown, lowest first. [Benchmarks](wiki/benchmarks.md) has more figures.
+The figures in this section were measured on a retail Dreamcast (chip revision Holly 2.42). The anime fight and the shader showcase figures each come from one run. [Benchmarks](wiki/benchmarks.md) has more figures.
 
 Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU time** is how long the chip took to draw a pass. **TA errors** are faults reported by the chip's tile accelerator, the part that receives polygons; all six counters were zero in the anime fight and probe 04 runs.
 
@@ -151,15 +151,15 @@ Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU
 | --- | --- | --- | --- |
 | 0 | 96 x 64 RTT | Cloud layer: two octaves of noise lit from the sun's direction, with the cloud shadowing itself (Beer-Lambert), using `ACC2` | `1.56 ms` (`0.05 ms` CPU) |
 | 1 | 192 x 144 RTT | The fight: jointed 3D fighters in three cartoon light bands, depth-tested clouds, aura flames, sparks and shockwaves | `1.64 ms` |
-| 2 | 192 x 144 RTT | Black ink outlines from a two-tap diagonal edge detect in `ACC2`, bright-pass bloom, and a two-frame negative flash on impact | `5.90` to `6.06 ms` |
-| 3 | 640 x 480 screen | One quad that scales the picture up, plus the on-screen text | `6.25` to `6.40 ms` |
+| 2 | 192 x 144 RTT | Black ink outlines from a three-tap edge detect in `ACC2`, bright-pass bloom, and a two-frame negative flash on impact | `5.95 ms` |
+| 3 | 640 x 480 screen | One quad that scales the picture up, plus the on-screen text | `6.25 ms` |
 
 | Measurement | Value |
 | --- | --- |
-| Total GPU time, four passes | `15.50 ms` (`15503` to `15504 us`) |
-| SH-4 time to simulate the next frame, all inside pass 3 | `1.25` to `1.26 ms` (`5.01` to `5.18 ms` of pass 3 left over) |
+| Total GPU time, four passes | `15.40 ms` (`15400 us`) |
+| SH-4 time to simulate the next frame, all inside pass 3 | `1.25 ms` (`5.02 ms` of pass 3 left over) |
 | SH-4 time to submit all polygons | `0.37 ms` |
-| 20 second run (`1200` frames) | `59.9 FPS` (`20,015` to `20,018 ms`; NTSC video is `59.94 Hz`) |
+| 20 second run (`1200` frames) | `59.9 FPS` (`20,018 ms`; NTSC video is `59.94 Hz`) |
 
 | `ACT 1: POWER UP & CLASH` | `ACT 2: VOLUMETRIC CLOUD FIGHT` |
 | :---: | :---: |
@@ -175,10 +175,10 @@ Terms used below: an **RTT pass** renders to a texture, not to the screen. **GPU
 
 | Mode | SH-4 CPU, total | SH-4 CPU, effect pass only | GPU, total | Frame rate over 300 frames |
 | --- | --- | --- | --- | --- |
-| `1/4` Raw 3D scene | `0.73 ms` | `0.000 ms` | `6.98 ms` | `60.1 FPS` (`4,989 ms`) |
-| `2/4` Neon edges | `0.77 ms` | `0.037 ms` | `11.65 ms` | `59.9 FPS` (`5,001 ms`) |
-| `3/4` Comic ink | `0.78 ms` | `0.045 ms` | `14.99 ms` | `59.9 FPS` (`5,001 ms`) |
-| `4/4` Thermal and bloom | `0.76 ms` | `0.031 ms` | `10.10 ms` | `59.9 FPS` (`5,002 ms`) |
+| `1/4` Raw 3D scene | `0.73 ms` | `0.000 ms` | `6.82 ms` | `60.0 FPS` (`4,994 ms`) |
+| `2/4` Neon edges | `0.77 ms` | `0.037 ms` | `12.45 ms` | `60.0 FPS` (`4,995 ms`) |
+| `3/4` Comic ink | `0.77 ms` | `0.039 ms` | `13.27 ms` | `60.0 FPS` (`4,998 ms`) |
+| `4/4` Thermal and bloom | `0.77 ms` | `0.033 ms` | `10.10 ms` | `60.0 FPS` (`4,999 ms`) |
 
 | `1/4 RAW 3D SCENE` | `2/4 PVR2 NEON GLOW` (`ACC2`) |
 | :---: | :---: |

@@ -1573,6 +1573,45 @@ static uint32_t send_disc_fan(uint32_t sq,
 }
 
 /*
+ * Set when a render-to-texture pass did not end cleanly. Nothing more is rendered and the
+ * program goes to its shutdown.
+ */
+static bool rtt_fatal;
+
+/*
+ * End a render-to-texture pass. If the chip did not finish it, or the tile tables were not
+ * put back, say so the first time, naming the pass, and set rtt_fatal.
+ */
+static void end_rtt_pass(hacc_rtt_pass_t *pass,
+                         const char *name,
+                         uint32_t *cpu_us,
+                         uint32_t *gpu_us) {
+    const char *why = "tile table";
+
+    if (hacc_rtt_end(&g_cut, pass, cpu_us, gpu_us)) {
+        return;
+    }
+    if (pass->fault == HACC_RTT_FAULT_WAIT) {
+        why = "chip wait";
+    }
+    if (!rtt_fatal) {
+        printf("heavenly_warrior: pass %s FAILED (%s), shutting down\n", name, why);
+    }
+    rtt_fatal = true;
+}
+
+/* Render-to-texture passes skipped so far because the tile area could not be cut. */
+static uint32_t rtt_refused;
+
+/* Count a pass that hacc_rtt_begin refused, and say so the first time it happens. */
+static void note_rtt_refused(void) {
+    if (rtt_refused == 0u) {
+        printf("hacc_heavenly_warrior: tile cut refused, render-to-texture pass skipped\n");
+    }
+    rtt_refused++;
+}
+
+/*
  * Draw the far clouds into the small off-screen backdrop picture: the sky first, then
  * VOL_BG_STEPS cloud slices from far to near. Each slice stays at a fixed place in the world,
  * so the camera flies through the clouds. Adds the pass's CPU and GPU time to the counters.
@@ -1586,9 +1625,17 @@ static void render_vol_raymarch_pass(const frame_buf_t *fb, uint32_t *cpu_us, ui
     int32_t step;
     uint32_t sq;
 
+    if (rtt_fatal) {
+        return;
+    }
     build_corner_rays(&fb->cam, rd, inv_rdz);
 
-    hacc_rtt_begin(&g_cut, &pass, vr_vol_ray.tex, RAY_TEX_W, RAY_TEX_H, RAY_TEX_W, RAY_TW, RAY_TH);
+    if (!hacc_rtt_begin(&g_cut, &pass, vr_vol_ray.tex, RAY_TEX_W, RAY_TEX_H, RAY_TEX_W,
+                        RAY_TW, RAY_TH)) {
+        note_rtt_refused();
+        hacc_rtt_end(&g_cut, &pass, cpu_us, gpu_us);
+        return;
+    }
 
     pvr_list_begin(PVR_LIST_OP_POLY);
     draw_sky_gradient(RAY_VIEW_W, RAY_VIEW_H, ray_hy);
@@ -1620,7 +1667,7 @@ static void render_vol_raymarch_pass(const frame_buf_t *fb, uint32_t *cpu_us, ui
     sh4der_sqsend_end(sq);
     pvr_list_finish();
 
-    hacc_rtt_end(&g_cut, &pass, cpu_us, gpu_us);
+    end_rtt_pass(&pass, "cloud backdrop", cpu_us, gpu_us);
 }
 
 /*
@@ -1973,7 +2020,13 @@ static void render_bloom_passes(const frame_buf_t *fb, uint32_t *cpu_us, uint32_
     const float du = 2.0f / (float)BLM_W;
     const float dv = 2.0f / (float)BLM_H;
 
-    hacc_rtt_begin(&g_cut, &pass, vr_bloom_src.tex, BLM_W, BLM_H, BLM_W, BLM_TW, BLM_TH);
+    if (rtt_fatal) {
+        return;
+    }
+    if (!hacc_rtt_begin(&g_cut, &pass, vr_bloom_src.tex, BLM_W, BLM_H, BLM_W, BLM_TW, BLM_TH)) {
+        note_rtt_refused();
+        return;
+    }
     pvr_list_begin(PVR_LIST_OP_POLY);
     sq = sh4der_sqsend_begin();
     sq = sh4der_sqsend_hdr(sq, &hdr_col_op);
@@ -1997,13 +2050,19 @@ static void render_bloom_passes(const frame_buf_t *fb, uint32_t *cpu_us, uint32_
     }
     sh4der_sqsend_end(sq);
     pvr_list_finish();
-    hacc_rtt_end(&g_cut, &pass, &c, &g);
+    end_rtt_pass(&pass, "glow source", &c, &g);
     *cpu_us += c;
     *gpu_us += g;
+    if (rtt_fatal) {
+        return;
+    }
 
     c = 0u;
     g = 0u;
-    hacc_rtt_begin(&g_cut, &pass, vr_bloom_blur.tex, BLM_W, BLM_H, BLM_W, BLM_TW, BLM_TH);
+    if (!hacc_rtt_begin(&g_cut, &pass, vr_bloom_blur.tex, BLM_W, BLM_H, BLM_W, BLM_TW, BLM_TH)) {
+        note_rtt_refused();
+        return;
+    }
     pvr_list_begin(PVR_LIST_OP_POLY);
     hacc_math_sample_mod_op(&samp_bloom_src, (float)BLM_W, (float)BLM_H,
                             0.0f, 0.0f, 1.0f, 1.0f, 0xff404040u);
@@ -2018,7 +2077,7 @@ static void render_bloom_passes(const frame_buf_t *fb, uint32_t *cpu_us, uint32_
     hacc_sq_rect(&samp_bloom_src.hdr_mod_add_r0, 0.0f, 0.0f, (float)BLM_W, (float)BLM_H, 5.0f,
                  du, dv, 1.0f + du, 1.0f + dv, 0xff2c2c2cu, 0xff2c2c2cu);
     pvr_list_finish();
-    hacc_rtt_end(&g_cut, &pass, &c, &g);
+    end_rtt_pass(&pass, "glow blur", &c, &g);
     *cpu_us += c;
     *gpu_us += g;
 }
@@ -2053,6 +2112,9 @@ static void submit_main_scene(const frame_buf_t *fb,
     uint64_t t1;
     uint32_t sq;
 
+    if (rtt_fatal) {
+        return;
+    }
     sh4der_pvrx_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
     if (use_hacc) {
@@ -2177,6 +2239,9 @@ static void snap_keyframe(uint32_t fidx, const char *name) {
     sh4der_pvrx_wait_idle();
     submit_main_scene(&frame_buf[0], true, true, NULL);
     sh4der_pvrx_wait_idle();
+    if (rtt_fatal) {
+        return;
+    }
     sh4der_netshot(name);
     printf("HEAVENLY SHOT: %s (frame %lu gpu=%lu us)\n",
            name, (unsigned long)fidx, (unsigned long)(g_pass + g_main));
@@ -2209,6 +2274,9 @@ static void run_demo(void) {
         pvr_stats_t st;
         maple_device_t *pad = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
 
+        if (rtt_fatal) {
+            break;
+        }
         if (pad) {
             const cont_state_t *cs = (const cont_state_t *)maple_dev_status(pad);
 
@@ -2329,7 +2397,9 @@ int main(void) {
 #endif
 
 cleanup:
-    sh4der_tilecut_end(&g_cut);
+    if (!rtt_fatal) {
+        sh4der_tilecut_end(&g_cut);
+    }
     sh4der_pvrx_wait_idle();
     sh4der_pvrx_ta_errors(&ta_now);
     printf("heavenly_warrior: ta_errs=");

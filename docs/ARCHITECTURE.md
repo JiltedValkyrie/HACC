@@ -30,6 +30,7 @@ All integer arithmetic properties below were verified against SH-4 reference mod
    - Multiply factors map `255` to `256`: `k(x) = x + (x == 255)`.
    - Two-term blend shifts each product right by 8 independently before summing:
      `out = clamp255((s * k(src_w) + d * k(dst_w)) >> 8)`.
+   - Only a weight is promoted, never a colour: multiplying a value `v` by a full-white colour gives `(v * 255) >> 8`, one step low for every `v` from `1` to `255`. This holds for a texture times a white vertex colour (`PVR_TXRENV_MODULATE`), for a white source colour times a blend weight (the invert layer), and for the copy a doubling adds, so `shl1` gives `v + ((v * 255) >> 8)` (measured by `probes/05_impulse_engine`, where alpha `40` reads back `3f`, `probes/06_shadow_map` and `probes/07_modvol_light`).
    - `ACC2` dot-product `acc2_load(A); acc2_mul(B); mul_r0(C);` yields `(A * k(B)) >> 8 * k(C) >> 8` (`err=0` against SH-4 reference).
 2. **Saturating Subtraction (`max(A - B, 0)`)**:
    - Using `INVDESTCOLOR` (`255 - x`) around additive blend:
@@ -82,4 +83,4 @@ When running multi-pass PVR2 shaders, all earlier RTT passes must call `sh4der_p
 2. Do **not** wait immediately — run SH-4 physics, kinematics, and 3D projection for frame `N + 1` into a double-buffered RAM vertex array while Holly ISP rasterizes Pass 3 (`~6 ms`).
 3. Call `sh4der_pvrx_wait_idle()` before starting frame `N + 1`'s tilecut RTTs.
 
-On `Holly 2.42`, `1.57 ms` of SH-4 animation and projection work overlaps inside the `6.17 ms` display pass (`4.63 ms` GPU margin left over), achieving locked `59.9 FPS` (`60 Hz` NTSC) with 4 render passes per frame.
+On `Holly 2.42`, `1.25 ms` of SH-4 animation and projection work overlaps inside the `6.40 ms` display pass (`5.18 ms` GPU margin left over), achieving locked `59.9 FPS` (`60 Hz` NTSC) with 4 render passes per frame.

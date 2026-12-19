@@ -39,7 +39,9 @@ static inline void hacc_fx_neon_edge_init(hacc_fx_neon_edge_t *fx,
  * Call inside an open scene; it opens and closes the opaque and the translucent list
  * itself.
  *   u_max, v_max  texture coordinates of the far corner of the scene picture
- *   du, dv        offset of the blurred copy; a larger offset gives thicker edges
+ *   du, dv        reach of the blur, across and down, in texture coordinates. The three
+ *                 blur taps sit 1.5 times that far from the pixel and 120 degrees apart,
+ *                 so edges at every angle show; a larger reach gives thicker edges
  * The depth values order the blend layers, each drawn on top of the last.
  */
 static inline void hacc_fx_neon_edge_emit(const hacc_fx_neon_edge_t *fx,
@@ -55,7 +57,7 @@ static inline void hacc_fx_neon_edge_emit(const hacc_fx_neon_edge_t *fx,
     pvr_list_finish();
 
     pvr_list_begin(PVR_LIST_TR_POLY);
-    hacc_math_blur2_to_r1(&fx->samp, w, h, 2.0f, u_max, v_max, du, dv);
+    hacc_math_blur3_to_r1(&fx->samp, w, h, 2.0f, u_max, v_max, du, dv);
     hacc_math_sub_r1_from_r0(&fx->alu, w, h, 4.0f);
     hacc_math_shl1_r0(&fx->alu, w, h, 7.0f);
     hacc_math_shl1_r0(&fx->alu, w, h, 8.0f);

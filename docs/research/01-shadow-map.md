@@ -32,7 +32,7 @@ For an orthographic light (a sun), light-space depth and light-space x and y are
 
 | Method | Self-shadowing | Soft edge | Depth precision | PVR-only | Cost (estimate) | Verdict |
 |---|---|---|---|---|---|---|
-| A. Ramp compare with the blend unit (recommended) | Yes | Yes, by mask filtering | 6 bits | Yes | About 12 layers over the receivers, plus the map pass | Real shadow map. Needs four probes |
+| A. Ramp compare with the blend unit (recommended) | Yes | Yes, by mask filtering | 6 bits | Yes | About 12 layers over the receivers, plus the map pass | Real shadow map. Map, layers and compare measured on the console (flat quads) |
 | B. Bump-unit compare (SH4DER-PVR chain, measured) | Yes | Possible | 8 | No: the receivers must be cut into depth bands by the SH-4 | Map 3.3 ms, mask 5 to 10 ms, screen layer 6.5 ms | Measured, but the banding is SH-4 vertex work |
 | C. Silhouette map (SH4DER-PVR Route A) | No | Yes | None | Yes | Map 375 us tile-cut at 128 x 128, plus one multiply layer | Cheap ground shadows from a few casters |
 | D. Modifier volumes and cheap shadow | No self-shadow, no acne | No (hard) | Exact | Yes, once the SH-4 has sent the volume vertices | Almost nothing in fill | Best for characters and anything small |
@@ -52,6 +52,7 @@ One sun. One shadow map. A compare chain that runs in a small render target, the
 2. Clear to the farthest code, so empty space never shadows.
 3. Draw every caster in the opaque list from the sun, orthographic, with the **front faces culled**, so the map holds the depth of each caster's back face. A lit front surface then sits in front of the stored depth and cannot shadow itself, which removes most acne (the patent's own method).
 4. Each vertex carries `u = (depth - near) / (far - near)`. The pixel is textured from a 64-step grey ramp, point-filtered. The ISP's own depth test picks the nearest surface.
+5. Keep the 1/w of every vertex of one polygon the same, to within about one part in a thousand. The chip corrects the ramp's texture coordinate for perspective with the same 1/w the depth test uses, so a ramp coordinate comes out linear across a polygon only if 1/w hardly changes across it. An orthographic sun gives this when every caster vertex is sent with one fixed 1/w. The console run used flat, screen-aligned quads.
 
 **Pass 1, the compare mask** (once per frame, at a quarter of the scene area to start with):
 
@@ -94,7 +95,8 @@ For the 60 fps arena (about 15.3 ms of Holly time today), the first row fits the
 
 ### 4.3 Depth precision, bias and acne
 
-- Codes: 6 usable bits in the green channel, so the depth window is split into 64 steps. Red and blue only have 5 bits, so on a pixel whose depth sits within one code of the threshold they can fire a step early or late. The effect is a thin tinted line on the shadow edge at contact points. A fallback is to put the same 5-bit code in all channels, which is colour-neutral but gives 32 levels. A probe decides.
+- Codes: 6 usable bits in the green channel, so the depth window is split into 64 steps. Red and blue only have 5 bits, so on a pixel whose depth sits within one code of the threshold they can fire a step early or late. The effect is a thin tinted line on the shadow edge at contact points. A fallback is to put the same 5-bit code in all channels, which is colour-neutral but gives 32 levels. The console run (probe 06) confirmed it: 32 pixels at the edge, where the green and red channels disagreed, exactly as an integer model of 5-bit red and blue predicts. The cure below needs no change; the run also found a second effect, in the next bullet.
+- Every multiply by a full-white value loses one code: a texture times a white vertex colour gives `(v x 255) >> 8`, and so does the white source of the invert layer and the copy that a doubling adds. Depth codes 1 to 15 of 64 came out one code low (code 10 read back as 9), and a value of one 5-bit step drawn through a white multiply into an RGB565 target was stored as 0. If the map and the receiver ramp both go through the same multiply they shift together and the compare still works, as it did on the console. Mixing one multiplied path with one that is not costs one code, half the bias. A ramp drawn with the texture environment that takes the texture colour alone, with no multiply, should avoid it; that was not tested.
 - Step size: a 20 m window gives 31 cm per step. A 2-step bias then pulls the shadow about 60 cm away from the caster ("peter-panning"). Fit the window tightly to the casters and the receivers that matter, and snap the map to whole texels as the camera moves so the edge does not shimmer.
 - A window of 10 m gives 16 cm per step. That suits a character and the ground at its feet. A whole street needs a coarser window, and that is where precision runs out.
 - Acne control, in order of strength: front-face culling in the map pass (above), the ramp bias (2 codes), and receivers that are not also casters (the ground, never drawn into the map).
@@ -112,7 +114,7 @@ Variance shadow maps, which store depth and its square so the map itself can be 
 
 ### 4.5 Fallback finish: the inverted clamp
 
-If a probe confirms the clamp works on translucent polygons, layers 5 to 12 can shrink. Draw the difference from layer 4 into `%r2`, then draw `%r2` once through the inverted clamp with low = 255 and high = 2. Any difference above 2 becomes 2 (shadow), and zero becomes 255 (lit). That replaces seven layers with one extra render-target boundary (about 0.1 to 0.2 ms), and the result is a clean step.
+The clamp works on a translucent polygon (measured, probe 06: low 255, high 2), so layers 5 to 12 can shrink. Draw the difference from layer 4 into `%r2`, then draw `%r2` once through the inverted clamp with low = 255 and high = 2. Any difference above 2 becomes 2 (shadow), and zero becomes 255 (lit). That replaces seven layers with one extra render-target boundary (about 0.1 to 0.2 ms), and the result is a clean step. Doubling inside ACC2 also works, so the difference need not be moved to R0 first.
 
 ### 4.6 What is PVR passes and what is the hybrid helper
 
@@ -175,20 +177,27 @@ It is exact, has no acne, and costs almost no fill (PVR-044: no cost visible in 
 
 ## 7. Risks and open questions
 
-1. Whether translucent layers redrawn over an opaque pass of the same triangles pass the depth test every time. The design depends on it. If they do not, a slightly pushed-forward receiver copy fixes it.
-2. Whether `shl1` works on ACC2. The plan above avoids it by moving the difference into R0 first.
+1. Layers redrawn over an opaque pass of the same triangles pass the depth test every time: measured, 12 translucent redraws of a slanted receiver at exactly the depth of the opaque pass with "nearer or equal", all 1,024 pixels right, in the order sent, pixels behind an occluder untouched. The pushed-forward fallback also passed and is not needed.
+2. `shl1` works on ACC2 (measured). The plan above still moves the difference into R0 first, which is no longer necessary.
 3. The hybrid helper's vertex cost. Each frame it transforms each moving receiver vertex by the sun matrix and writes three numbers (depth, map x, map y), and the receivers are sent up to four times (opaque prepass, ramp layer, map layer, normal draw). Casters in Pass 0 are sent once with a ramp coordinate each. That cost is in the SH-4's budget, not the PVR's, and is unmeasured. The fixed-light version in section 4.7 avoids it for static receivers.
-4. Colour fringe at the edge from the 5-bit red and blue channels.
-5. Existing evidence for most of these facts is one console and one run.
+4. Colour fringe at the edge from the 5-bit red and blue channels: measured, 32 pixels in a 64 x 64 mask, all at the edge.
+5. The map pass tested flat screen-aligned quads only. Perspective casters need the constant 1/w of Pass 0.
+6. The evidence is one console and one run.
 
-## 8. Probes to run before building, in order
+## 8. Probes: what was measured, what is left
 
-| Probe | What it settles | Pass condition |
-|---|---|---|
-| S1 map | Casters drawn through a ramp into a 256 x 256 target, front faces culled | Codes rise with depth in the green channel; no dither; size and tile count as estimated |
-| S2 layers | Twelve redraws of slanted receivers over a black opaque prepass | No holes or doubled pixels; ACC2 keeps its value through all layers |
-| S3 compare | One caster over a ground plane: the mask against a host-computed reference | Wrong pixels only within one code of the edge; bias and the red/blue question answered |
-| S4 cost | One layer at 96 x 72, 192 x 144 and 320 x 240; `shl1.r1`; the clamp step | Replaces the fitted cost model with measured numbers |
+Probe 06 ran on the console (one console, one run, clean exit, no tile accelerator errors).
+
+| Probe | Result |
+|---|---|
+| S1 map | A 64-step grey ramp drawn into a 256 x 256 RGB565 target gave one rising depth code every 4 pixels, no dither, no code more than one step off. 808 us for the target (8 x 9 tiles). Culling one winding kept the other face as predicted: `PVR_CULLING_CW` removes quads wound clockwise on screen. A 64 x 64 map pass took 93 us. |
+| S2 layers | 12 translucent redraws of a slanted receiver at exactly the depth of its opaque prepass, depth test "nearer or equal": all 1,024 pixels right, layers in the order sent, ACC2 kept its value, pixels behind an occluder untouched. |
+| S3 compare | A 64 x 64 mask from 12 layers (receiver ramp into ACC2, saturating subtract of the map, six doublings, invert), with the 2-code bias built into the receiver ramp: no wrong pixel further than one code from the shadow edge, 32 fringe pixels at the edge from the 5-bit channels. The mask pass took 595 us. |
+| S4 cost and clamp | Doubling works inside ACC2. The inverted colour clamp (low 255, high 2) works on a translucent polygon, so one layer can replace the six doublings and the invert. One full-size untextured add layer: 70 us at 96 x 72, 280 us at 192 x 144, 778 us at 320 x 240. |
+
+Measured layer cost replaces the fitted model for small targets: 70 us at 96 x 72 is about half what the model gives, so the compare-chain figures in section 4.2 are on the high side at 96 x 72 and about right from 192 x 144 up. A textured layer costs about twice an untextured one (6.3 ms against 3.1 ms at 640 x 480, measured in the other demos); layers 1 and 3 of the chain are textured.
+
+Still to run: a map with perspective casters, a map fitted to a real scene, and the one-layer clamp finish inside the full chain.
 
 ## References
 
@@ -197,7 +206,6 @@ It is exact, has no acne, and costs almost no fill (PVR-044: no cost visible in 
 - NVIDIA GDC 2008, soft shadow mapping: https://developer.download.nvidia.com/presentations/2008/GDC/GDC08_SoftShadowMapping.pdf
 - Microsoft, common techniques to improve shadow depth maps (bias, texel snapping, cascades): https://learn.microsoft.com/en-us/windows/win32/dxtecharts/common-techniques-to-improve-shadow-depth-maps
 - Fixed-function recipe, depth in alpha then alpha test: https://community.khronos.org/t/shadowmapping-without-gl-depth-texture/41285
-- PS2 channel shuffle: https://israpps.github.io/ps2tek/PS2/GS/sfx_and_optimizations.html
 - KallistiOS cheap shadow scale: https://kos-docs.dreamcast.wiki/group__pvr__global.html
 - KallistiOS fog table: https://kos-docs.dreamcast.wiki/group__pvr__fog.html
 - Variance shadow maps: https://developer.download.nvidia.com/whitepapers/2007/SDK10/VarianceShadowMapping.pdf

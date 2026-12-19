@@ -12,6 +12,10 @@ Every pixel is shaded by the PVR, and nothing falls back to the CPU for per-pixe
 | [04-cel-shading.md](04-cel-shading.md) | What the existing cel shading and outline code do, what is wrong with it, and eight ranked improvements |
 | [05-cloud-ocean-speed.md](05-cloud-ocean-speed.md) | Where the time goes in the SH4DER-PVR cloud and ocean demos, and why HACC's cloud and bloom are fast |
 | [06-aica-compute.md](06-aica-compute.md) | What the sound chip (ARM7 and DSP) can do for graphics, how data gets in and out, and how it shares with the sound library |
+| [07-stencil-shadows.md](07-stencil-shadows.md) | DOOM 3 style shadow volumes and per-light lighting on Holly modifier volumes: what maps, what does not, the cost per light, and when to pick volumes or the shadow map |
+| [08-parallax-mapping.md](08-parallax-mapping.md) | Whether parallax occlusion mapping is possible on the Dreamcast, the nearest techniques, and their costs |
+| [09-pbr-suite-spec.md](09-pbr-suite-spec.md) | Build spec for the ten materials of page 03: textures, palettes, the pass list of each material, light words, VRAM and cost at three target sizes, and the probes to run first |
+| [10-doom-corridor-demo.md](10-doom-corridor-demo.md) | Design of the corridor demo: a swinging lantern casting modifier-volume shadows, the lamp glow, the smoke, the model budget and the frame budget at 30 frames a second |
 
 ## Cost model used on every page
 
@@ -19,9 +23,11 @@ All costs are estimates until they are measured on the console.
 
 | Fact | Value | Source |
 |---|---|---|
-| One full-screen translucent layer at 640 x 480 | 3.1 ms (about 99 million blended pixels a second) | SH4DER-PVR ledger PVR-002 |
-| The same layer into a 320 x 240 target | 0.77 ms | PVR-004 |
-| One layer at other sizes | `0.08 ms + 3.1 ms x pixels / 307,200` | Fitted to the two rows above and to the HACC cloud pass |
+| One full-screen untextured translucent layer at 640 x 480 | 3.1 ms (about 99 million blended pixels a second) | SH4DER-PVR ledger PVR-002 |
+| The same layer into 320 x 240, 192 x 144 and 96 x 72 targets | 778 us, 280 us and 70 us | Probe 06, measured |
+| One textured bilinear layer at 640 x 480 | 6.3 ms, about twice an untextured one (0.61 ms at 192 x 144) | Measured in the shader and anime-fight demos |
+| One stacked point-filtered, paletted punch-through layer | 13.7 us for each 32 x 32 tile (4.1 ms at 640 x 480) | Probe 08, measured in one tile and scaled |
+| One layer at other sizes | `0.08 ms + 3.1 ms x pixels / 307,200` (untextured) | Fitted to the first two rows; the 0.08 ms term is not measured |
 | Layer counts | `inv`, `shl1`, `add`, `mul`, texture loads: 1. `sub` and a threshold: 3 (invert, add, invert) | `include/hacc/math/blend_alu.h` |
 | A render pass cut to its own tiles | No 3.2 ms floor | SH4DER-PVR PVR-092 |
 
@@ -38,4 +44,8 @@ Rule that falls out of the model: do effects that need many layers in a small re
 | PBR | The bump unit is a one-light per-pixel lighting engine. Start with albedo plus bump multiply for wood, stone, brick, fabric, ground and skin |
 | Cel shading | Fix the one-diagonal ink blur first. Then take ink from depth and bake the outline hull |
 | Sound chip compute | The G2 bus (about 5 MB/s each way) kills per-frame vertex, texture and shadow work. Keep two uses: free sound RAM as a cold texture store fed to video memory by background DMA, and audio-driven visuals from a DSP output register |
+| Stencil-style shadows | Holly counts volume faces by parity (depth-pass only), so the camera inside a volume or a volume across the near plane needs clipping and caps on the SH-4. Two-parameter polygons with a bump light word in either set are measured exact, so one light costs 2 layers. Use volumes for a few close casters and point lights, the shadow map for a sun |
+| Parallax mapping | True POM is not possible (no dependent texture read). Stacked punch-through shells, cut by height slices, give per-pixel occlusion: about 2.7 ms for 8 shells over a quarter of a 320 x 240 target, scaled from a console run of 16 shells in one tile |
 | Cloud and ocean speed | The slow demos spend their time on the SH-4, ray-marching clouds and recomputing a 23,000-triangle sea. HACC's cloud and bloom run at about 6,000 pixels a layer |
+| PBR build spec | Every material is the same mesh drawn once per layer: an opaque base, then translucent layers at depth compare `GEQUAL` with automatic sorting off. The highlight chain runs in R0 and the lit albedo in ACC2. Light word is one per triangle, not interpolated. Layers cost 3.1 ms (untextured) or 6.3 ms (textured) at 640 x 480, so a 2-layer material over the whole screen costs 12.6 ms; do the long chains in a small target |
+| Corridor demo | Moving lantern, modifier-volume shadows with two-parameter polygons, a baked-slice smoke cloud with a sprite fallback, a lamp glow of three additive quads. 30 fps at 640 x 480 is estimated at 23 to 25 ms of PVR time and 10 to 17 ms of SH-4 time |

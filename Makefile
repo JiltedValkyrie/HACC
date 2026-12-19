@@ -46,10 +46,18 @@ PROBE02_ELF  = $(OUT_DIR)/probe02_shader_doors.elf
 PROBE03_ELF  = $(OUT_DIR)/probe03_shader_vm.elf
 PROBE04_ELF  = $(OUT_DIR)/probe04_alu_extended.elf
 PROBE05_ELF  = $(OUT_DIR)/probe05_impulse_engine.elf
-HOST_TEST    = $(OUT_DIR)/test_hacc_asm
+PROBE06_ELF  = $(OUT_DIR)/probe06_shadow_map.elf
+PROBE07_ELF  = $(OUT_DIR)/probe07_modvol_light.elf
+PROBE08_ELF  = $(OUT_DIR)/probe08_parallax_shells.elf
+PROBE06_SHOT_ELF = $(OUT_DIR)/probe06_shadow_map_shot.elf
+PROBE07_SHOT_ELF = $(OUT_DIR)/probe07_modvol_light_shot.elf
+PROBE08_SHOT_ELF = $(OUT_DIR)/probe08_parallax_shells_shot.elf
+PROBE_SHOT_FLAGS = $(CFLAGS) -I$(NETLOAD_DIR)
+PROBE_SHOT_LIBS  = $(NETLOAD_DIR)/sh4der_netload.c $(LIBS)
+HOST_TEST   = $(OUT_DIR)/test_hacc_asm
 
 .PHONY: all demo fight heavenly tatooine tatooine-shot demo-shot fight-shot heavenly-shot probes deps check-deps \
-        check-forbidden test-host clean
+        probes-shot check-forbidden test-host clean
 
 all: demo fight heavenly tatooine probes
 
@@ -81,7 +89,11 @@ fight-shot: $(FIGHT_SHOT_ELF)
 
 heavenly-shot: $(HEAVENLY_SHOT_ELF)
 
-probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF) $(PROBE05_ELF)
+probes: $(PROBE01_ELF) $(PROBE02_ELF) $(PROBE03_ELF) $(PROBE04_ELF) $(PROBE05_ELF) \
+        $(PROBE06_ELF) $(PROBE07_ELF) $(PROBE08_ELF)
+
+# Probes 06 to 08 built to also save screenshots. Not part of "all".
+probes-shot: $(PROBE06_SHOT_ELF) $(PROBE07_SHOT_ELF) $(PROBE08_SHOT_ELF)
 
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
@@ -130,13 +142,36 @@ $(PROBE04_ELF): probes/04_alu_extended/main.c $(HACC_HDRS) | $(OUT_DIR) check-de
 $(PROBE05_ELF): probes/05_impulse_engine/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) probes/05_impulse_engine/main.c $(LIBS) -o $@
 
+$(PROBE06_ELF): probes/06_shadow_map/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) probes/06_shadow_map/main.c $(LIBS) -o $@
+
+$(PROBE07_ELF): probes/07_modvol_light/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) probes/07_modvol_light/main.c $(LIBS) -o $@
+
+$(PROBE08_ELF): probes/08_parallax_shells/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(CFLAGS) probes/08_parallax_shells/main.c $(LIBS) -o $@
+
+$(PROBE06_SHOT_ELF): probes/06_shadow_map/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(PROBE_SHOT_FLAGS) '-DHACC_NETSHOT_PREFIX="$(SHOT_DIR)/probe06-"' \
+		probes/06_shadow_map/main.c $(PROBE_SHOT_LIBS) -o $@
+
+$(PROBE07_SHOT_ELF): probes/07_modvol_light/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(PROBE_SHOT_FLAGS) '-DHACC_NETSHOT_PREFIX="$(SHOT_DIR)/probe07-"' \
+		probes/07_modvol_light/main.c $(PROBE_SHOT_LIBS) -o $@
+
+$(PROBE08_SHOT_ELF): probes/08_parallax_shells/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
+	kos-cc $(PROBE_SHOT_FLAGS) '-DHACC_NETSHOT_PREFIX="$(SHOT_DIR)/probe08-"' \
+		probes/08_parallax_shells/main.c $(PROBE_SHOT_LIBS) -o $@
+
 # Fails on memcpy, memmove, memset, pvr_prim or a <math.h> call in library, demo or test code.
 check-forbidden:
 	$(PYTHON) tools/check_forbidden_calls.py --self-test
 	$(PYTHON) tools/check_forbidden_calls.py
 
-test-host: tests/test_hacc_asm.c $(HACC_HDRS) check-forbidden | $(OUT_DIR)
-	$(HOST_CC) -O2 -Wall -Wextra -Iinclude tests/test_hacc_asm.c -o $(HOST_TEST)
+# The second test file is built as if for the Dreamcast against the stand-in KallistiOS header.
+test-host: tests/test_hacc_asm.c tests/test_hacc_dc_stub.c $(HACC_HDRS) check-forbidden | $(OUT_DIR)
+	$(HOST_CC) -O2 -Wall -Wextra -Iinclude -Itests/host_stubs \
+		tests/test_hacc_asm.c tests/test_hacc_dc_stub.c -o $(HOST_TEST)
 	$(HOST_TEST)
 
 clean:

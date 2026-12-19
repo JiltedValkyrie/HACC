@@ -21,11 +21,11 @@ A frame at 60 frames a second has `16.67 ms` in total. A small render target is 
 | What the pass draws | Size | Measured chip time | Where it is used |
 | --- | --- | --- | --- |
 | Soft procedural clouds | `96 x 64` | `1.56 ms` | `examples/anime_fight_60fps` (`CLOUD_W`, `CLOUD_H`) |
-| 3D scene, then an effect over it, as two passes | `192 x 144` each | `1.66 ms` and `5.90 ms` | `examples/anime_fight_60fps` (`RTT_W`, `RTT_H`) |
-| 3D scene with one full-screen effect (neon edge, comic ink or thermal) | `224 x 168` | `9.87` to `12.24 ms` for the whole frame | `examples/shader_demo_60fps` (`RTT_W`, `RTT_H`) |
-| Present pass that stretches the result to the screen | `640 x 480` | `6.17 ms` | `examples/anime_fight_60fps` |
+| 3D scene, then an effect over it, as two passes | `192 x 144` each | `1.64 ms` and `5.90 ms` | `examples/anime_fight_60fps` (`RTT_W`, `RTT_H`) |
+| 3D scene with one full-screen effect (neon edge, comic ink or thermal) | `224 x 168` | `10.10` to `14.83 ms` for the whole frame | `examples/shader_demo_60fps` (`RTT_W`, `RTT_H`) |
+| Present pass that stretches the result to the screen | `640 x 480` | `6.40 ms` | `examples/anime_fight_60fps` |
 
-With those sizes the fight demo measured `15.29 ms` of chip time across four passes and ran at `59.9` frames a second, and the three effect modes of the shader demo ran at `60.0` frames a second.
+With those sizes the fight demo measured `15.50 ms` of chip time across four passes and ran at `59.9` frames a second, and the three effect modes of the shader demo ran at `60.0` frames a second.
 
 A render target lives inside a power-of-two texture: the demos put their `192 x 144` and `224 x 168` targets inside `256 x 256` textures. The tile cut for a pass must cover the picture plus its 2 spare rows (section 4), rounded up to whole tiles: `7 x 6` tiles for `224 x 168`, and `6 x 5` tiles for `192 x 144`.
 
@@ -38,11 +38,11 @@ The processor (the SH-4) and the chip can work at the same time. The chip spends
 3. Do **not** wait for the chip now. Run the next frame's movement, animation and 3D projection straight away, writing into a second copy of the frame's data so the frame being drawn is not disturbed.
 4. Wait for the chip (`sh4der_pvrx_wait_idle`) at the start of the next frame, before the first pass.
 
-In the fight demo this hid `1.57 ms` of processor work inside the `6.17 ms` present pass, and the chip still had `4.63 ms` to spare. The figures are in [Benchmarks](benchmarks.md), section 1.
+In the fight demo this hid `1.25 ms` of processor work inside the `6.40 ms` present pass, and the chip still had `5.18 ms` to spare. The figures are in [Benchmarks](benchmarks.md), section 1.
 
 ## 3. Large 3D scenes
 
-HACC's effects are a few full-screen rectangles per pass, so they cost the processor very little: the shader demo measured `0.032` to `0.037 ms` for its effect pass. The 3D scene that feeds the effects is where processor time goes once it grows from a few hundred triangles to a full game level.
+HACC's effects are a few full-screen rectangles per pass, so they cost the processor very little: the shader demo measured `0.031` to `0.047 ms` for its effect pass. The 3D scene that feeds the effects is where processor time goes once it grows from a few hundred triangles to a full game level.
 
 For that geometry use KOSMOS Maths (`kosmaths`, fetched with SH4DER-PVR as described in [Setup](setup.md)):
 

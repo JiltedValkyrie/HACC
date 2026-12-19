@@ -2,6 +2,9 @@
 
 Who this is for: anyone building materials for HACC scenes. Every figure marked "estimate" is unmeasured.
 
+The build spec with exact pass lists, constants and corrected layer counts is
+[09-pbr-suite-spec.md](09-pbr-suite-spec.md). Where the two pages differ, page 09 is right.
+
 Rule applied throughout: every pixel is lit by Holly passes. Every material is baked textures,
 palette (LUT) banks, bump-unit passes, the offset colour (oargb), the colour clamp, fog table and
 mip bias. The only SH-4 input is one light word per draw, and that belongs to the optional hybrid
@@ -78,17 +81,18 @@ subtract `t = 1 - w` (the three-layer saturating subtract), then double `log2(1 
 | 0.50 | 0.25 | 30 | 0.046 | 16 | 4 | 8 |
 | 0.40 or less | 0.16 | 76 | 0.018 | 55 | 6 | 10 |
 
-Rough materials (r 0.7 and up) skip the subtract entirely: the bump level with a plain gain of 1
-to 2 is already a fair broad highlight, so they cost one or two layers. Below r 0.5 the ramp
+Rough materials (r 0.75 and up) skip the subtract and multiply the bump level by itself n times
+instead (the power chain of page 09, section 2.5, which needs a probe), which costs `n + 1` layers. The bump level on its
+own is a flat bright haze, not a highlight. Below r 0.5 the ramp
 spans fewer than 12 levels of an 8-bit value and shows visible bands. For r 0.5 and below,
-bake the highlight into the albedo for a fixed light, or use the toon step (one layer, `%c`).
+bake the highlight into the albedo for a fixed light, or build a hard spot with the colour-clamp step (page 09, section 2.5; one layer if the clamp acts on the bump output, three if not).
 
 This is an estimate of the look, not a measured match. The chip's cosine is close to a true
 cosine but not equal; allow a few codes (sh4der_bumplit.h comment).
 
 ### 2.3 Accumulator plan for a specular chain
 
-The chain needs its own accumulator, so it runs in ACC2 (`%r1`) while R0 holds the lit albedo.
+The chain needs its own accumulator. This page first put it in ACC2 (`%r1`) with the lit albedo in R0; page 09 swaps the roles (chain in R0, lit albedo in ACC2) so that every doubling uses a header that already exists.
 
 1. `mov.r1`: the bump level (spec word) into ACC2.
 2. `sub.r1 t`: three layers.
@@ -260,10 +264,10 @@ Common bake steps:
 
 - Albedo: flat saturated colour. A 32 x 32 PAL4 tint (512 B) is enough, or no texture at all.
 - Metalness 0, roughness 0.3 to 0.5, F0 0.04 (grey 0x0a to 0x30). Lobe is sharp, so bake it for
-  a fixed light; for a moving highlight use the 8-layer spec chain or the toon step (1 layer).
+  a fixed light; for a moving highlight use the spec chain of page 09 (11 layers with the base and diffuse).
 - Bump 64 x 64, very subtle texture (grain), or none.
 - Formats: PAL4 tint 512 B + bump 64 x 64 8,192 B = 8,704 B.
-- Passes: albedo 1 + diffuse multiply 1 + spec 1 (toon step) = 3, or 10 with the full chain.
+- Passes: 4 with the hard step (page 09, section 6.9), or 11 with the ramp chain; 2 baked.
 - Cost: 0.36 to 1.2 ms per 10,000 pixels.
 - Reference: https://ambientcg.com/list?category=Plastic
 
@@ -276,7 +280,7 @@ Common bake steps:
 - Bump: a 64 x 64 weave tile (8,192 B), repeated. h 0.5.
 - Formats: albedo VQ with mips 23,893 B + bump 64 x 64 8,192 B = 32,085 B. A 256 woven bump
   131,072 B only for close-up.
-- Passes: albedo 1 + bump multiply 1 + rim 2 = 4.
+- Passes: albedo 1 + bump multiply 1 + rim 1 = 3, with the complement bump texture of page 09 (sections 3.1 and 6.6); 4 with the invert.
 - Cost: 0.48 ms per 10,000 pixels. Sheen is correct only for faces near the texture normal.
 - Reference: https://polyhaven.com/textures/fabric ; sheen in Filament Materials guide
 
@@ -301,7 +305,7 @@ Common bake steps:
 
 - Albedo: ARGB4444 tint at alpha 3 to 6 of 15, so it blends over the scene
   (SRCALPHA / INVSRCALPHA).
-- Metalness 0, roughness 0.05 to 0.2: the highlight is a baked streak or the toon step. Reflection:
+- Metalness 0, roughness 0.05 to 0.2: the highlight is a baked streak. Reflection:
   a world-mapped environment layer (section 2.5, form 2), additive, strength about 30.
 - Fresnel stand-in: the rim from the bump unit with a smooth normal bump (64 x 64 holding a
   curved normal field), inverted, added as the edge opacity. Valid when the camera looks down
@@ -309,7 +313,7 @@ Common bake steps:
 - Frosted variant: draw a quarter-size blurred copy of the scene behind it (the bloom downsample
   chain in HACC bloom_wide.h) through the pane. One layer. Clear glass has no refraction.
 - Formats: ARGB4444 64 x 64 8,192 B + bump 64 x 64 8,192 B = 16,384 B, plus a shared env texture.
-- Passes: tint 1 + env 1 + rim 2 + toon highlight 1 = 5.
+- Passes: 4 (tint, environment, rim, highlight step; page 09, section 6.10).
 - Cost: 0.6 ms per 10,000 pixels, all translucent.
 - Reference: Filament refraction and transmission, https://google.github.io/filament/Materials.html
 

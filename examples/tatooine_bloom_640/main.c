@@ -1037,14 +1037,61 @@ static void make_frame_cfgs(float time_s,
     full_cfg->pitch_px = pitch_px;
 }
 
-/* Render the five small bloom passes: source and extract, three blurs, then the merge. */
+/*
+ * Set when a render-to-texture pass did not end cleanly. Nothing more is rendered and the
+ * program goes to its shutdown.
+ */
+static bool rtt_fatal;
+
+/*
+ * End a render-to-texture pass. If the chip did not finish it, or the tile tables were not
+ * put back, say so the first time, naming the pass, and set rtt_fatal.
+ */
+static void end_rtt_pass(hacc_rtt_pass_t *pass,
+                         const char *name,
+                         uint32_t *cpu_us,
+                         uint32_t *gpu_us) {
+    const char *why = "tile table";
+
+    if (hacc_rtt_end(&cut, pass, cpu_us, gpu_us)) {
+        return;
+    }
+    if (pass->fault == HACC_RTT_FAULT_WAIT) {
+        why = "chip wait";
+    }
+    if (!rtt_fatal) {
+        printf("tatooine_640: pass %s FAILED (%s), shutting down\n", name, why);
+    }
+    rtt_fatal = true;
+}
+
+/* Render-to-texture passes skipped so far because the tile area could not be cut. */
+static uint32_t rtt_refused;
+
+/* Count a pass that hacc_rtt_begin refused, and say so the first time it happens. */
+static void note_rtt_refused(void) {
+    if (rtt_refused == 0u) {
+        printf("hacc_tatooine_640: tile cut refused, render-to-texture pass skipped\n");
+    }
+    rtt_refused++;
+}
+
+/*
+ * Render the five small bloom passes: source and extract, three blurs, then the merge. If
+ * the tile area cannot be cut for a pass, that pass and the ones after it are skipped and
+ * their times stay as the caller set them.
+ */
 static void render_bloom_passes(const scenepass_cfg_t *hi_cfg,
                                 uint32_t *cpu_us,
                                 uint32_t *gpu_us) {
     hacc_rtt_pass_t pass;
 
     /* Pass 0 (96x64): the dark scene, the saddle flare and both suns, then the extract. */
-    hacc_rtt_begin(&cut, &pass, rtt_hi, HI_W, HI_H, HI_TW, HI_TW / TILE_PX, HI_TH / TILE_PX);
+    if (!hacc_rtt_begin(&cut, &pass, rtt_hi, HI_W, HI_H, HI_TW,
+                        HI_TW / TILE_PX, HI_TH / TILE_PX)) {
+        note_rtt_refused();
+        return;
+    }
     pvr_list_begin(PVR_LIST_OP_POLY);
     emit_tatooine_bloom_src(hi_cfg);
     pvr_list_finish();
@@ -1057,31 +1104,56 @@ static void render_bloom_passes(const scenepass_cfg_t *hi_cfg,
                   0xffffece0u, 0xffffd6c4u, 0x00f8bca8u);
     hacc_bloom_wide_extract(&fx_bloom, (float)HI_W, (float)HI_H, 10.0f, 0xffa49492u, 0u);
     pvr_list_finish();
-    hacc_rtt_end(&cut, &pass, &cpu_us[0], &gpu_us[0]);
+    end_rtt_pass(&pass, "glow source", &cpu_us[0], &gpu_us[0]);
+    if (rtt_fatal) {
+        return;
+    }
 
     /* Pass 1 (48x32): first blur, five taps, at half the size. */
-    hacc_rtt_begin(&cut, &pass, rtt_mid, MID_W, MID_H, MID_TW,
-                   MID_TW / TILE_PX, MID_TH / TILE_PX);
+    if (!hacc_rtt_begin(&cut, &pass, rtt_mid, MID_W, MID_H, MID_TW,
+                        MID_TW / TILE_PX, MID_TH / TILE_PX)) {
+        note_rtt_refused();
+        return;
+    }
     hacc_bloom_wide_blur1(&fx_bloom, (float)MID_W, (float)MID_H, 0x44444242u, 0x2f2f2d2du);
-    hacc_rtt_end(&cut, &pass, &cpu_us[1], &gpu_us[1]);
+    end_rtt_pass(&pass, "blur 1", &cpu_us[1], &gpu_us[1]);
+    if (rtt_fatal) {
+        return;
+    }
 
     /* Pass 2 (24x16): second blur, five taps, at half the size again. */
-    hacc_rtt_begin(&cut, &pass, rtt_lo, LO_W, LO_H, LO_TW, LO_TW / TILE_PX, LO_TH / TILE_PX);
+    if (!hacc_rtt_begin(&cut, &pass, rtt_lo, LO_W, LO_H, LO_TW,
+                        LO_TW / TILE_PX, LO_TH / TILE_PX)) {
+        note_rtt_refused();
+        return;
+    }
     hacc_bloom_wide_blur2(&fx_bloom, (float)LO_W, (float)LO_H, 0x44444242u, 0x2f2f2d2du);
-    hacc_rtt_end(&cut, &pass, &cpu_us[2], &gpu_us[2]);
+    end_rtt_pass(&pass, "blur 2", &cpu_us[2], &gpu_us[2]);
+    if (rtt_fatal) {
+        return;
+    }
 
     /* Pass 3 (12x8): third and widest blur, five taps. */
-    hacc_rtt_begin(&cut, &pass, rtt_ultra, ULTRA_W, ULTRA_H, ULTRA_TW,
-                   ULTRA_TW / TILE_PX, ULTRA_TH / TILE_PX);
+    if (!hacc_rtt_begin(&cut, &pass, rtt_ultra, ULTRA_W, ULTRA_H, ULTRA_TW,
+                        ULTRA_TW / TILE_PX, ULTRA_TH / TILE_PX)) {
+        note_rtt_refused();
+        return;
+    }
     hacc_bloom_wide_blur3(&fx_bloom, (float)ULTRA_W, (float)ULTRA_H, 0x44444242u, 0x2f2f2d2du);
-    hacc_rtt_end(&cut, &pass, &cpu_us[3], &gpu_us[3]);
+    end_rtt_pass(&pass, "blur 3", &cpu_us[3], &gpu_us[3]);
+    if (rtt_fatal) {
+        return;
+    }
 
     /* Pass 4 (48x32): merge the three blurs into one texture. */
-    hacc_rtt_begin(&cut, &pass, rtt_comb, COMB_W, COMB_H, COMB_TW,
-                   COMB_TW / TILE_PX, COMB_TH / TILE_PX);
+    if (!hacc_rtt_begin(&cut, &pass, rtt_comb, COMB_W, COMB_H, COMB_TW,
+                        COMB_TW / TILE_PX, COMB_TH / TILE_PX)) {
+        note_rtt_refused();
+        return;
+    }
     hacc_bloom_wide_combine(&fx_bloom, (float)COMB_W, (float)COMB_H,
                             0x7264605au, 0x947c7670u, 0xb8948a82u);
-    hacc_rtt_end(&cut, &pass, &cpu_us[4], &gpu_us[4]);
+    end_rtt_pass(&pass, "merge", &cpu_us[4], &gpu_us[4]);
 }
 
 /* Draw the translucent layers of the screen pass, back to front. The HUD is not in here. */
@@ -1153,8 +1225,14 @@ static void render_tatooine_frame(bool use_bloom,
     uint64_t t0;
     uint64_t t1;
 
+    if (rtt_fatal) {
+        return;
+    }
     if (use_bloom) {
         render_bloom_passes(hi_cfg, cpu_us, gpu_us);
+    }
+    if (rtt_fatal) {
+        return;
     }
 
     t0 = timer_us_gettime64();
@@ -1381,7 +1459,9 @@ static void run_capture(frame_times_t *times) {
                           &times->gpu_us, &times->cpu_us, NULL, NULL);
     render_tatooine_frame(false, true, 1u, CAPTURE_RAW_S, &hi_cfg, &full_cfg, NULL,
                           &times->gpu_us, &times->cpu_us, NULL, NULL);
-    sh4der_netshot("raw");
+    if (!rtt_fatal) {
+        sh4der_netshot("raw");
+    }
 
     make_frame_cfgs(CAPTURE_BLOOM_S, &hi_cfg, &full_cfg);
     prepare_hero_frame(&full_cfg);
@@ -1396,7 +1476,7 @@ static void run_capture(frame_times_t *times) {
             el_us = dt;
             break;
         }
-        if ((read_buttons() & CONT_START) != 0u) {
+        if ((read_buttons() & CONT_START) != 0u || rtt_fatal) {
             el_us = dt;
             break;
         }
@@ -1417,7 +1497,9 @@ static void run_capture(frame_times_t *times) {
         hacc_hud_sample(&perf_hud, timer_us_gettime64(), times->cpu_us, times->gpu_us,
                         times->fps_tenths);
     }
-    sh4der_netshot("bloom");
+    if (!rtt_fatal) {
+        sh4der_netshot("bloom");
+    }
 
     if (el_us == 0ULL) {
         el_us = 1ULL;
@@ -1455,6 +1537,9 @@ static void run_interactive(frame_times_t *times) {
     for (i = 0u; ; i++) {
         const uint32_t btn = read_buttons();
 
+        if (rtt_fatal) {
+            break;
+        }
         if ((btn & CONT_START) && !(prev_btn & CONT_START)) {
             break;
         }
@@ -1537,7 +1622,9 @@ int main(void) {
     }
 
     /* Shut down in this order so the console returns to its loader by itself. */
-    sh4der_tilecut_end(&cut);
+    if (!rtt_fatal) {
+        sh4der_tilecut_end(&cut);
+    }
     sh4der_pvrx_wait_idle();
     print_ta_errors();
 
