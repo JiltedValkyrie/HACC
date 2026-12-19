@@ -18,6 +18,7 @@
 #include "sh4der_sqsend.h"
 #include "sh4der_tilecut.h"
 #include "hacc/hacc.h"
+#include "hacc/math/chip_model.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -527,23 +528,18 @@ static bool prepare_target(void) {
     return true;
 }
 
-/* A 4-bit field as the chip reads it into 8 bits. */
-static uint32_t expand4(uint32_t n) {
-    return (n << 4) | n;
-}
-
 /* The colour of target pixel p read as ARGB4444, with no alpha applied. */
 static uint32_t rgb_as_4444(uint16_t p) {
-    const uint32_t r = expand4(((uint32_t)p >> R4_SHIFT) & NIBBLE_MASK);
-    const uint32_t g = expand4(((uint32_t)p >> G4_SHIFT) & NIBBLE_MASK);
-    const uint32_t b = expand4((uint32_t)p & NIBBLE_MASK);
+    const uint32_t r = hacc_chip_expand4(((uint32_t)p >> R4_SHIFT) & NIBBLE_MASK);
+    const uint32_t g = hacc_chip_expand4(((uint32_t)p >> G4_SHIFT) & NIBBLE_MASK);
+    const uint32_t b = hacc_chip_expand4((uint32_t)p & NIBBLE_MASK);
 
     return (r << RED_SHIFT) | (g << GREEN_SHIFT) | b;
 }
 
 /* The same colour blended over black by the pixel's top four bits as alpha. */
 static uint32_t rgb_as_4444_blended(uint16_t p) {
-    const uint32_t weight = hacc_kbyte(expand4((uint32_t)p >> A4_SHIFT));
+    const uint32_t weight = hacc_kbyte(hacc_chip_expand4((uint32_t)p >> A4_SHIFT));
     const uint32_t rgb = rgb_as_4444(p);
     const uint32_t r = ((rgb >> RED_SHIFT) & CHANNEL_MASK) * weight;
     const uint32_t g = ((rgb >> GREEN_SHIFT) & CHANNEL_MASK) * weight;

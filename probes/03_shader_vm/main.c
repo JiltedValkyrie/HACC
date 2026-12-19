@@ -11,6 +11,7 @@
 #include "sh4der_tilecut.h"
 #include "sh4der_sqsend.h"
 #include <sh4zam/shz_mem.h>
+#include "hacc/math/chip_model.h"
 #include <dc/asic.h>
 #include <arch/timer.h>
 #include <stdbool.h>
@@ -111,11 +112,6 @@ static volatile uint32_t kick_done;
 /* Stop a value at 255. */
 static uint32_t clamp255(uint32_t v) {
     return (v > 255u) ? 255u : v;
-}
-
-/* Chip multiply factor: 255 counts as 256. */
-static uint32_t kbyte(uint32_t x) {
-    return x + (x == 255u);
 }
 
 /* Send one quad from (0, 0) to (w, h) with the given texture window through the store queue. */
@@ -278,7 +274,8 @@ static void run_t11_blend_law(void) {
         const uint32_t got = tile32[i] & 255u;
         const uint32_t d = idx_a[i];
         const uint32_t s = idx_b[i];
-        const uint32_t wa = clamp255((s * (256u - kbyte(d)) + d * (256u - kbyte(s))) >> 8);
+        const uint32_t wa = clamp255((s * (256u - hacc_kbyte(d)) +
+                                      d * (256u - hacc_kbyte(s))) >> 8);
         const uint32_t wb = clamp255((s * (256u - d) + d * (256u - s)) >> 8);
         const uint32_t wc = clamp255((s * (255u - d) + d * (255u - s)) >> 8);
 
@@ -388,7 +385,7 @@ static uint32_t vm_ref_eval(const uint8_t *ops, const uint8_t *vals, uint32_t n)
         if (ops[k] == VM_LOAD_TEX) {
             r0 = v;
         } else if (ops[k] == VM_MUL_TEX) {
-            r0 = (r0 * kbyte(v)) >> 8;
+            r0 = hacc_chip_mul(r0, v);
         } else if (ops[k] == VM_ADD_TEX) {
             r0 = clamp255(r0 + v);
         } else if (ops[k] == VM_SUB_TEX) {
@@ -396,11 +393,11 @@ static uint32_t vm_ref_eval(const uint8_t *ops, const uint8_t *vals, uint32_t n)
         } else if (ops[k] == VM_ACC2_LOAD) {
             r1 = v;
         } else if (ops[k] == VM_ACC2_MUL) {
-            r1 = (r1 * kbyte(v)) >> 8;
+            r1 = hacc_chip_mul(r1, v);
         } else if (ops[k] == VM_ACC2_ADD_R0) {
             r0 = clamp255(r0 + r1);
         } else if (ops[k] == VM_ACC2_MUL_R0) {
-            r0 = (r0 * kbyte(r1)) >> 8;
+            r0 = hacc_chip_mul(r0, r1);
         }
     }
     return r0;

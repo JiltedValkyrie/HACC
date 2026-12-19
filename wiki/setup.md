@@ -22,7 +22,7 @@ A passing run ends with these lines (the file count grows as files are added):
 ```text
 check_forbidden_calls: self-test 12/12 pass
 check_forbidden_calls: 38 files scanned, 0 forbidden calls, allowance 0
-test_hacc_asm: ALL 13 SUITES PASS
+test_hacc_asm: ALL 14 SUITES PASS
 ```
 
 `make check-forbidden` runs step 1 by itself.

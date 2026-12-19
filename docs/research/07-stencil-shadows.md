@@ -9,7 +9,7 @@ Rule: pixels are shaded by Holly passes. Per-vertex work on the SH-4 (finding si
 ## Short answer
 
 - Holly can do the shadow volumes themselves, exactly and at almost no fill cost. A modifier volume gives a per-pixel inside test with no depth bits, no bias and no acne.
-- Holly cannot do depth-fail. It counts volume faces in front of the nearest surface and keeps only the parity (odd or even). That is DOOM 3's older depth-pass method, which breaks when the camera is inside a volume or a volume crosses the near plane. The fix is extra work on the SH-4: clip each volume to the near plane and close it with a cap.
+- Holly's modifier volumes cannot do depth-fail (a blend-register method that can is on page 13). They count volume faces in front of the nearest surface and keeps only the parity (odd or even). That is DOOM 3's older depth-pass method, which breaks when the camera is inside a volume or a volume crosses the near plane. The fix is extra work on the SH-4: clip each volume to the near plane and close it with a cap.
 - There is one flag per pixel per render. It cannot say which light shadowed a pixel, so each shadow-casting light needs its own kick (one render of the receivers with that light's volumes).
 - Lighting each light per pixel is possible with the bump unit, at about 4 layers per light over the area the light covers. A light covering a quarter of the screen costs about 0.6 ms at 192 x 144, 1.1 ms at 320 x 240 and 3.4 ms at 640 x 480 (estimates).
 - Pick volumes for a few close casters, point lights and hard exact edges. Pick the shadow map for one sun over a large scene with many casters and soft edges.
@@ -36,7 +36,7 @@ Sources: Carmack's note on shadow volumes (https://fabiensanglard.net/doom3_docu
 | Stencil buffer | One flag bit per pixel per render, kept inside the chip, for two "areas" (area 0 outside, area 1 inside) | PVR |
 | Draw a volume | Send its triangles in the modifier list, the last one marked "last in volume" (32 bytes a triangle, no strips) | PVR, after SH-4 submission |
 | Increment and decrement count | XOR of one parity bit for each volume face in front of the nearest surface | PVR |
-| Depth-fail | Not available. The compare mode of volume triangles is fixed at "strictly greater" | not possible |
+| Depth-fail | Not available with modifier volumes: the compare mode of volume triangles is fixed at "strictly greater". Possible with translucent layers counting in ACC2, 7 volumes deep at most (page 13) | possible, see page 13 |
 | Camera inside a volume | Needs a clip to the near plane and a cap polygon, or a full-screen quad at the nearest depth that flips the parity | Hybrid helper (or a probe-checked trick) |
 | Silhouette edges and extrusion | Per frame on the SH-4 for moving lights and casters. Built in advance for static ones | Hybrid helper, or load-time data |
 | Where the stencil says lit, add the light | Two-parameter polygons (one parameter set per area) or a mask pass, then per-pixel lighting by the bump unit | PVR passes |
@@ -75,7 +75,7 @@ It goes wrong in two cases:
 1. **The camera is inside the volume.** The faces in front of a surface are then one short, so pixels inside the shadow look lit and pixels outside look shadowed.
 2. **A volume face crosses the near plane.** That face is cut off, so the count is again one short, and a dark wedge appears across the screen.
 
-DOOM 3 avoids both by counting faces behind the surface (depth-fail) and capping the volume. Holly cannot count behind, so the cure is on the SH-4 (hybrid helper):
+DOOM 3 avoids both by counting faces behind the surface (depth-fail) and capping the volume. Modifier volumes cannot count behind (page 13 does it with blending instead), so the cure is on the SH-4 (hybrid helper):
 
 - Clip each volume triangle to the near plane and add triangles on that plane that close the shape (the KallistiOS zclip example does this). Estimated cost: tens of triangles for a character, on top of the volume itself.
 - Or leave a volume out when the camera is inside it, if the game can tell (a cheap box test per caster).

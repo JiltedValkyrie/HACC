@@ -24,6 +24,7 @@
 #include "sh4der_netload.h"
 #endif
 #include "hacc/hacc.h"
+#include "hacc/math/chip_model.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -59,9 +60,6 @@
 #define CHANNEL_MASK     0xffu
 #define RED_SHIFT        16u
 #define GREEN_SHIFT      8u
-
-/* The chip's multiply by a texel channel of 255 is times 255, shifted right by this. */
-#define WHITE_MODULATE_SHIFT 8u
 
 /* Bits 7 to 0 of PVR_CHEAP_SHADOW hold the shadow scale. Bit 8, the enable, is kept off. */
 #define SHADOW_SCALE_MASK 0xffu
@@ -586,16 +584,11 @@ static void run_r0_ref_bump(void) {
            (unsigned long)us);
 }
 
-/* One colour channel after the chip multiplies it by a full-white texel: times 255 / 256. */
-static uint32_t white_modulate_u8(uint32_t channel) {
-    return (channel * CHANNEL_MASK) >> WHITE_MODULATE_SHIFT;
-}
-
 /* The red, green and blue the chip draws for AMBIENT_ARGB times the white texture. */
 static uint32_t ambient_want_rgb(void) {
-    const uint32_t r = white_modulate_u8((AMBIENT_ARGB >> RED_SHIFT) & CHANNEL_MASK);
-    const uint32_t g = white_modulate_u8((AMBIENT_ARGB >> GREEN_SHIFT) & CHANNEL_MASK);
-    const uint32_t b = white_modulate_u8(AMBIENT_ARGB & CHANNEL_MASK);
+    const uint32_t r = hacc_chip_white_mul((AMBIENT_ARGB >> RED_SHIFT) & CHANNEL_MASK);
+    const uint32_t g = hacc_chip_white_mul((AMBIENT_ARGB >> GREEN_SHIFT) & CHANNEL_MASK);
+    const uint32_t b = hacc_chip_white_mul(AMBIENT_ARGB & CHANNEL_MASK);
 
     return (r << RED_SHIFT) | (g << GREEN_SHIFT) | b;
 }

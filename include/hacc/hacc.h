@@ -14,6 +14,8 @@
 #include "core/asm_text.h"
 #include "core/pass.h"
 #include "core/impulse.h"
+#include "core/palette_format.h"
+#include "core/punch_through.h"
 
 #include "math/blend_alu.h"
 #include "math/compare.h"
@@ -32,6 +34,7 @@
 #include "effects/post/bloom_wide.h"
 #include "effects/post/neon_edge.h"
 #include "effects/post/thermal.h"
+#include "effects/post/ppv.h"
 
 #include "ui/perf_hud.h"
 

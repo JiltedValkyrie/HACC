@@ -218,3 +218,11 @@ The punch-through reference register has no HACC helper. It was measured to be w
 - van Dongen, interior mapping: https://paperswelove.org/papers/interior-mapping-enhanced-indoor-illusion-in-games-7b28a80e/
 - SH4DER-PVR: `wiki/research/depth-shading-ideas.md:183` (shells), `wiki/hardware/ledger-pvr.md` (PVR-006, 009, 060 to 065, 071, 092), `include/sh4der_fur.h`, `sh4der_boxfur.h`, `sh4der_bumplit.h`
 - HACC: `docs/HACC_SPEC.md` section 5, `math/trig_bump.h`, `math/lut_pal.h`, `core/impulse.h`, [03-pbr-materials.md](03-pbr-materials.md), [09-pbr-suite-spec.md](09-pbr-suite-spec.md)
+
+## Palette entry format and step cost
+
+A step through a palette in ARGB8888 costs about 200 us per 10,000 covered pixels. The same step with the palette in ARGB4444 costs 53 to 95 us. Use 4444 palettes for step stacks; the grading tables then have 4 bits per channel. The cause is not stated in the hardware documents available here, and the cost of RGB565 and ARGB1555 palettes has not been measured. A probe that renders the same stack with each of the four palette formats settles it.
+
+## How the chip rounds a soft step
+
+A translucent step blends as `out = ((s * w) >> 8) + ((d * (256 - w)) >> 8)`, where `s` is the step's colour channel, `d` the channel already in the buffer, and `w` the step's alpha with 255 counted as 256. The old pixel's weight is 256 minus `w`, not 255 minus the alpha. This matched every blended sample of a console probe and every pixel of the 8-layer and 15-layer stacks. A host preview of a step stack uses this formula.

@@ -40,6 +40,9 @@
 /* Largest value of an 8-bit channel. */
 #define HACC_IMPULSE_U8_MAX          255u
 
+/* Floats in one modifier-volume triangle: the screen x, y, depth of its three corners. */
+#define HACC_MODVOL_TRI_FLOATS       9u
+
 /* Convert 64-bit interleaved VRAM texture address to PVR_RENDER_ADDR format (BIT 24 set). */
 static inline uint32_t hacc_impulse_rtt_addr(uint32_t vram_ptr_u32, uint32_t ram_int_base) {
     return (vram_ptr_u32 - ram_int_base) | HACC_IMPULSE_RENDER_ADDR_TEX;
@@ -492,6 +495,124 @@ static inline void hacc_modvol_sq_rect_tpcm(const pvr_poly_mod_hdr_t *hdr,
 
     sh4der_sqsend_bytes_run(hdr, sizeof(*hdr));
     sh4der_sqsend_bytes_run(v, sizeof(v));
+}
+
+/*
+ * Fill one textured two-parameter vertex. Both parameter sets take the same texture
+ * coordinate (u, v). Each set has its own base colour and offset colour.
+ */
+static inline void hacc_modvol_tpcm_vtx_(pvr_vertex_tpcm_t *v,
+                                         uint32_t flags,
+                                         float x,
+                                         float y,
+                                         float z,
+                                         float u,
+                                         float tv,
+                                         uint32_t argb_out,
+                                         uint32_t oargb_out,
+                                         uint32_t argb_in,
+                                         uint32_t oargb_in) {
+    v->flags = flags;
+    v->x = x;
+    v->y = y;
+    v->z = z;
+    v->u0 = u;
+    v->v0 = tv;
+    v->argb0 = argb_out;
+    v->oargb0 = oargb_out;
+    v->u1 = u;
+    v->v1 = tv;
+    v->argb1 = argb_in;
+    v->oargb1 = oargb_in;
+    v->d1 = 0u;
+    v->d2 = 0u;
+    v->d3 = 0u;
+    v->d4 = 0u;
+}
+
+/*
+ * Submit a textured two-parameter modifier-affected quad through the store queues, with an
+ * offset colour for each parameter set. Use it when a set carries a bump light word, which
+ * lives in the offset colour. hacc_modvol_sq_rect_tpcm has the same layout with both offset
+ * colours zero. Sends one header and four 64-byte vertices. The quad covers [x0..x1] x
+ * [y0..y1] at depth z, and its corners take the texture coordinates (u0, v0) .. (u1, v1).
+ */
+static inline void hacc_modvol_sq_rect_tpcm_oargb(const pvr_poly_mod_hdr_t *hdr,
+                                                  float x0,
+                                                  float y0,
+                                                  float x1,
+                                                  float y1,
+                                                  float z,
+                                                  float u0,
+                                                  float v0,
+                                                  float u1,
+                                                  float v1,
+                                                  uint32_t argb_out,
+                                                  uint32_t oargb_out,
+                                                  uint32_t argb_in,
+                                                  uint32_t oargb_in) {
+    pvr_vertex_tpcm_t v[4];
+
+    hacc_modvol_tpcm_vtx_(&v[0], PVR_CMD_VERTEX, x0, y0, z, u0, v0,
+                          argb_out, oargb_out, argb_in, oargb_in);
+    hacc_modvol_tpcm_vtx_(&v[1], PVR_CMD_VERTEX, x1, y0, z, u1, v0,
+                          argb_out, oargb_out, argb_in, oargb_in);
+    hacc_modvol_tpcm_vtx_(&v[2], PVR_CMD_VERTEX, x0, y1, z, u0, v1,
+                          argb_out, oargb_out, argb_in, oargb_in);
+    hacc_modvol_tpcm_vtx_(&v[3], PVR_CMD_VERTEX_EOL, x1, y1, z, u1, v1,
+                          argb_out, oargb_out, argb_in, oargb_in);
+
+    sh4der_sqsend_bytes_run(hdr, sizeof(*hdr));
+    sh4der_sqsend_bytes_run(v, sizeof(v));
+}
+
+/* Copy one HACC_MODVOL_TRI_FLOATS triangle into a modifier-volume record. */
+static inline void hacc_modvol_fill_tri_(pvr_modifier_vol_t *mv, const float *t) {
+    mv->flags = PVR_CMD_VERTEX_EOL;
+    mv->ax = t[0];
+    mv->ay = t[1];
+    mv->az = t[2];
+    mv->bx = t[3];
+    mv->by = t[4];
+    mv->bz = t[5];
+    mv->cx = t[6];
+    mv->cy = t[7];
+    mv->cz = t[8];
+    mv->d1 = 0u;
+    mv->d2 = 0u;
+    mv->d3 = 0u;
+    mv->d4 = 0u;
+    mv->d5 = 0u;
+    mv->d6 = 0u;
+}
+
+/*
+ * Submit a closed modifier volume of count triangles through the store queues. tris holds
+ * HACC_MODVOL_TRI_FLOATS floats a triangle, the screen x, y and depth of its three corners in
+ * the order pvr_modifier_vol_t uses. The first triangle follows mh_other and the last follows
+ * mh_last. The triangles between them take mh_other too, because the chip keeps the last
+ * header it was given. With count 1 only mh_last is sent. Each triangle is a pvr_modifier_vol_t,
+ * which is 64 bytes: two 32-byte store-queue bursts. Call it inside
+ * pvr_list_begin(PVR_LIST_OP_MOD) and pvr_list_finish(). count 0 sends nothing.
+ */
+static inline void hacc_modvol_submit_tris(const pvr_mod_hdr_t *mh_other,
+                                           const pvr_mod_hdr_t *mh_last,
+                                           const float *tris,
+                                           uint32_t count) {
+    uint32_t i;
+
+    for (i = 0u; i < count; i++) {
+        pvr_modifier_vol_t mv;
+
+        if (i == 0u && count > 1u) {
+            sh4der_sqsend_bytes_run(mh_other, sizeof(*mh_other));
+        }
+        if (i + 1u == count) {
+            sh4der_sqsend_bytes_run(mh_last, sizeof(*mh_last));
+        }
+        hacc_modvol_fill_tri_(&mv, &tris[i * HACC_MODVOL_TRI_FLOATS]);
+        sh4der_sqsend_bytes_run(&mv, sizeof(mv));
+    }
 }
 #endif
 

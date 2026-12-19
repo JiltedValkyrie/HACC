@@ -33,7 +33,7 @@ make test-host
 This first runs [`tools/check_forbidden_calls.py`](tools/check_forbidden_calls.py), which fails if library, demo or test code calls `memcpy`, `memmove`, `memset`, `pvr_prim` or a `<math.h>` function. It then builds and runs the test, which ends with:
 
 ```
-test_hacc_asm: ALL 13 SUITES PASS
+test_hacc_asm: ALL 14 SUITES PASS
 ```
 
 ### Build the Dreamcast programs

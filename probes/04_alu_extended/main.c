@@ -18,6 +18,7 @@
 #include "sh4der_pvrx.h"
 #include "sh4der_sqsend.h"
 #include "hacc/hacc.h"
+#include "hacc/math/chip_model.h"
 #include <stdint.h>
 #include <stdio.h>
 
@@ -196,7 +197,7 @@ static void run_e1_pal_divide(void) {
     for (i = 0u; i < TILE_PX; i++) {
         const uint32_t got = tile32[i] & 255u;
         const uint32_t rec = pal_div[ram_b8[i]] & 255u;
-        const uint32_t want = (ram_a8[i] * hacc_kbyte(rec)) >> 8;
+        const uint32_t want = hacc_chip_mul(ram_a8[i], rec);
 
         if (got != want) {
             err++;
@@ -305,7 +306,12 @@ static void run_e3_oargb_fma(void) {
            (unsigned long)((tile32[31] >> 16) & 255u));
 }
 
-/* E4: blend red over grey, weighted by the alpha a first quad left in the framebuffer. */
+/*
+ * E4: blend red over grey, weighted by the alpha a first quad left in the framebuffer. The
+ * expected value uses hacc_chip_alpha_blend, the rule probe 11 measured for SRCALPHA and
+ * INVSRCALPHA. This layer weights by the destination alpha (DESTALPHA, INVDESTALPHA), so the
+ * check also shows whether that pair rounds the same way.
+ */
 static void run_e4_alpha_lane(void) {
     hacc_alu_t alu;
     pvr_poly_hdr_t h_a4;
@@ -340,8 +346,7 @@ static void run_e4_alpha_lane(void) {
     for (x = 0u; x < TILE_W; x++) {
         const uint32_t r = (tile32[x] >> 16) & 255u;
         const uint32_t a8 = (x >> 1) * 17u;
-        const uint32_t want = ((255u * hacc_kbyte(a8)) >> 8) +
-                              ((0x88u * hacc_kbyte(255u - a8)) >> 8);
+        const uint32_t want = hacc_chip_alpha_blend(255u, 0x88u, a8);
         const int32_t d = (int32_t)r - (int32_t)want;
 
         if (d > REF_TOLERANCE || d < -REF_TOLERANCE) {

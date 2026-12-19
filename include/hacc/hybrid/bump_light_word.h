@@ -18,8 +18,9 @@
  *      polygons that share a texture direction) with hacc_bump_frame_make.
  *   2. Each frame, bring the light direction into the object's own space once, then fill
  *      one word for each polygon with hacc_bump_diffuse_words or hacc_bump_specular_words.
- *   3. Put a polygon's word in the offset colour of all three of its vertices. The chip
- *      takes the word from the newest vertex and does not blend it across the triangle.
+ *   3. Put a polygon's word in the offset colour of all three of its vertices. With flat
+ *      shading or Gouraud shading alike the chip lights the triangle with one word and does
+ *      not blend the words of its vertices (probe 15).
  */
 
 #ifndef HACC_HYBRID_BUMP_LIGHT_WORD_H

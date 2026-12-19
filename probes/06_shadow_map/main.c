@@ -16,6 +16,7 @@
 #include "sh4der_sqsend.h"
 #include "sh4der_tilecut.h"
 #include "hacc/hacc.h"
+#include "hacc/math/chip_model.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -217,15 +218,6 @@ static hacc_vreg_t      vr_r2;
 static hacc_alu_t       g_alu;
 static sh4der_tilecut_t g_cut;
 
-/* An 8-bit channel as the chip reads a 5-bit or a 6-bit texture field. */
-static uint32_t expand5(uint32_t c5) {
-    return (c5 << 3) | (c5 >> 2);
-}
-
-static uint32_t expand6(uint32_t c6) {
-    return (c6 << 2) | (c6 >> 4);
-}
-
 static uint32_t red5(uint16_t px) {
     return ((uint32_t)px >> RED_SHIFT) & FIELD5_MASK;
 }
@@ -246,38 +238,29 @@ static uint16_t code_to_565(uint32_t code) {
 }
 
 /*
- * Multiply by full white as the chip does it: (v * 255) >> 8, one step low for every value
- * from 1 to 255. It applies to a texture drawn with a white vertex colour, and to a white
- * polygon weighted by a blend factor, where v is the factor after hacc_kbyte.
- */
-static uint32_t white_mul(uint32_t v) {
-    return (v * HACC_ALU_CHANNEL_MAX) >> 8;
-}
-
-/*
  * A texture channel as it reaches the blend unit under a white vertex colour: unchanged
  * when the header takes the texture alone (replace), times white when it modulates.
  */
 static uint32_t txr_channel(uint32_t tex8, bool replace) {
-    return replace ? tex8 : white_mul(tex8);
+    return replace ? tex8 : hacc_chip_white_mul(tex8);
 }
 
 /* The RGB565 pixel a render target holds after a ramp texel of this depth code is drawn. */
 static uint16_t drawn_code_565(uint32_t code, bool replace) {
-    const uint32_t rb = txr_channel(expand5(code >> 1), replace) >> 3;
-    const uint32_t g = txr_channel(expand6(code), replace) >> 2;
+    const uint32_t rb = txr_channel(hacc_chip_expand5(code >> 1), replace) >> 3;
+    const uint32_t g = txr_channel(hacc_chip_expand6(code), replace) >> 2;
 
     return (uint16_t)((rb << RED_SHIFT) | (g << GREEN_SHIFT) | rb);
 }
 
 /* One layer that inverts a channel: a white polygon weighted by 255 minus the channel. */
 static uint32_t blend_inv(uint32_t d) {
-    return white_mul(hacc_kbyte(HACC_ALU_CHANNEL_MAX - d));
+    return hacc_chip_white_mul(hacc_kbyte(HACC_ALU_CHANNEL_MAX - d));
 }
 
 /* One layer that doubles a channel: the channel plus a white polygon weighted by it. */
 static uint32_t blend_double(uint32_t d) {
-    return hacc_clamp255(d + white_mul(hacc_kbyte(d)));
+    return hacc_clamp255(d + hacc_chip_white_mul(hacc_kbyte(d)));
 }
 
 static uint32_t abs_diff(uint32_t a, uint32_t b) {
@@ -514,7 +497,7 @@ static void init_textures(void) {
 
 /* Blue channel the chip reads from column x of the tile ramp. */
 static uint32_t tile_ramp_blue(uint32_t x) {
-    return expand5(blue5(ram_tile_ramp[x]));
+    return hacc_chip_expand5(blue5(ram_tile_ramp[x]));
 }
 
 /* S1: draw one face of a box at depth z with one depth code, wound either way. */
@@ -836,10 +819,10 @@ static uint32_t mask_ref_u8(uint32_t recv8, uint32_t map8) {
 static uint16_t mask_want_565(uint32_t x, uint32_t y, bool replace) {
     const uint32_t rc = recv_code(x);
     const uint16_t map_px = drawn_code_565(map3_code(x, y), replace);
-    const uint32_t recv_rb = txr_channel(expand5(rc >> 1), replace);
-    const uint32_t recv_g = txr_channel(expand6(rc), replace);
-    const uint32_t map_rb = txr_channel(expand5(red5(map_px)), replace);
-    const uint32_t map_g = txr_channel(expand6(green6(map_px)), replace);
+    const uint32_t recv_rb = txr_channel(hacc_chip_expand5(rc >> 1), replace);
+    const uint32_t recv_g = txr_channel(hacc_chip_expand6(rc), replace);
+    const uint32_t map_rb = txr_channel(hacc_chip_expand5(red5(map_px)), replace);
+    const uint32_t map_g = txr_channel(hacc_chip_expand6(green6(map_px)), replace);
     const uint32_t rb = mask_ref_u8(recv_rb, map_rb) >> 3;
     const uint32_t g = mask_ref_u8(recv_g, map_g) >> 2;
 
@@ -1005,23 +988,18 @@ static bool apply_render(void) {
     return scene_end("S3 APPLY");
 }
 
-/* S3: one channel of the scene times one channel of the mask, as the blender does it. */
-static uint32_t apply_ref_u8(uint32_t scene8, uint32_t mask8) {
-    return (scene8 * hacc_kbyte(mask8)) >> 8;
-}
-
 /*
  * S3: the ARGB8888 pixel the applied scene should hold at (x, y), from the read mask. The
  * mask texture is multiplied by a white vertex colour before it weights the scene.
  */
 static uint32_t apply_want(uint32_t x, uint32_t y) {
     const uint16_t m = mask_ram[(y >> 1) * S3_W + (x >> 1)];
-    const uint32_t mask_r = white_mul(expand5(red5(m)));
-    const uint32_t mask_g = white_mul(expand6(green6(m)));
-    const uint32_t mask_b = white_mul(expand5(blue5(m)));
-    const uint32_t r = apply_ref_u8((S3_SCENE_ARGB >> 16) & CHANNEL_MASK, mask_r);
-    const uint32_t g = apply_ref_u8((S3_SCENE_ARGB >> 8) & CHANNEL_MASK, mask_g);
-    const uint32_t b = apply_ref_u8(S3_SCENE_ARGB & CHANNEL_MASK, mask_b);
+    const uint32_t mask_r = hacc_chip_white_mul(hacc_chip_expand5(red5(m)));
+    const uint32_t mask_g = hacc_chip_white_mul(hacc_chip_expand6(green6(m)));
+    const uint32_t mask_b = hacc_chip_white_mul(hacc_chip_expand5(blue5(m)));
+    const uint32_t r = hacc_chip_mul((S3_SCENE_ARGB >> 16) & CHANNEL_MASK, mask_r);
+    const uint32_t g = hacc_chip_mul((S3_SCENE_ARGB >> 8) & CHANNEL_MASK, mask_g);
+    const uint32_t b = hacc_chip_mul(S3_SCENE_ARGB & CHANNEL_MASK, mask_b);
 
     return (r << 16) | (g << 8) | b;
 }
@@ -1211,7 +1189,7 @@ static void tile_compare(const char *label, uint32_t (*want_fn)(uint32_t x)) {
 
 /* S4: the ramp times a white vertex colour, then doubled in ACC2. */
 static uint32_t shl1_want(uint32_t x) {
-    return blend_double(white_mul(tile_ramp_blue(x)));
+    return blend_double(hacc_chip_white_mul(tile_ramp_blue(x)));
 }
 
 /*
@@ -1220,7 +1198,7 @@ static uint32_t shl1_want(uint32_t x) {
  */
 static uint32_t step_want_env(uint32_t x, bool replace) {
     const uint32_t stored5 = txr_channel(tile_ramp_blue(x), replace) >> 3;
-    const uint32_t read8 = txr_channel(expand5(stored5), replace);
+    const uint32_t read8 = txr_channel(hacc_chip_expand5(stored5), replace);
 
     return hacc_clamp_step_ref_u8((uint8_t)read8, STEP_LO, STEP_HI);
 }

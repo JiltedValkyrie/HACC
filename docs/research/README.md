@@ -17,6 +17,8 @@ Every pixel is shaded by the PVR, and nothing falls back to the CPU for per-pixe
 | [09-pbr-suite-spec.md](09-pbr-suite-spec.md) | Build spec for the ten materials of page 03: textures, palettes, the pass list of each material, light words, VRAM and cost at three target sizes, and the probes to run first |
 | [10-doom-corridor-demo.md](10-doom-corridor-demo.md) | Design of the corridor demo: a swinging lantern casting modifier-volume shadows, the lamp glow, the smoke, the model budget and the frame budget at 30 frames a second |
 | [11-post-process-volume.md](11-post-process-volume.md) | Post-process volumes in the style of Unreal's: settings blended by camera position, the fixed order of the camera effects, whole-picture looks by table regrade, post-process materials, three presets with their costs |
+| [12-material-nodes.md](12-material-nodes.md) | Material nodes for the KOSMOS Designer: pin types, one node for each HACC layer kind, connection rules and compile errors, master material with instances and plug-in functions, compile walk with cost readout, JSON file formats |
+| [13-register-stencil.md](13-register-stencil.md) | Counting shadow volumes behind the surface (depth-fail) in the ACC2 blend register: how, the console check, 10 ns per layer-pixel, and the seven-volume limit |
 
 ## Cost model used on every page
 

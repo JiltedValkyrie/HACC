@@ -52,7 +52,7 @@
 ## Build and test
 
 - [Makefile](../Makefile): `make test-host` runs the host test and the forbidden-call test. `make all` builds 15 Dreamcast ELF files: five demos and ten probes
-- [tests/test_hacc_asm.c](../tests/test_hacc_asm.c): Host test of the instruction reference, the text parser, the lookup tables and the effect maths. A pass prints `test_hacc_asm: ALL 13 SUITES PASS`
+- [tests/test_hacc_asm.c](../tests/test_hacc_asm.c): Host test of the instruction reference, the text parser, the lookup tables and the effect maths. A pass prints `test_hacc_asm: ALL 14 SUITES PASS`
 - [tools/check_forbidden_calls.py](../tools/check_forbidden_calls.py): Fails the build when library, demo or test code calls `memcpy`, `memmove`, `memset`, `pvr_prim` or a `<math.h>` function
 - [tools/bake_pbr.py](../tools/bake_pbr.py): Makes the textures of the surface materials from seeded noise and writes them as one C header. Needs Python with numpy
 - [tools/fetch_deps.sh](../tools/fetch_deps.sh): Fetches and builds the pinned dependencies for `make deps`

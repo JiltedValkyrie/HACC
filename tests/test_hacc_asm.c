@@ -11,6 +11,7 @@
 #include "hacc/hybrid/cel_shade_vtx.h"
 #include "hacc/hybrid/cloud_lobe_vtx.h"
 #include "hacc/hybrid/outline_extrude.h"
+#include "hacc/math/chip_model.h"
 
 /* Largest program the text tests run through the CPU reference. */
 #define TEST_ASM_MAX HACC_ASM_PROG_MAX
@@ -635,6 +636,51 @@ static uint32_t test_hud_restart_average(void) {
     return errs;
 }
 
+/* Backdrop channel of probe 11's check B, and two of the blended samples the chip drew. */
+#define CHIP_B_BACKDROP   0x40u
+#define CHIP_B_SRC_1      229u
+#define CHIP_B_ALPHA_1    238u
+#define CHIP_B_DRAWN_1    216u
+#define CHIP_B_SRC_2      164u
+#define CHIP_B_ALPHA_2    68u
+#define CHIP_B_DRAWN_2    90u
+
+/* Test 14: the shared chip rounding model against console read-backs and its end points */
+static uint32_t test_chip_model(void) {
+    uint32_t errs = 0u;
+    uint32_t v;
+
+    if (hacc_chip_expand4(15u) != 255u || hacc_chip_expand5(31u) != 255u ||
+        hacc_chip_expand6(63u) != 255u || hacc_chip_expand5(0u) != 0u) {
+        printf("FAIL chip model: a texture field does not expand to 0 and 255\n");
+        errs++;
+    }
+    if (hacc_chip_white_mul(255u) != 254u || hacc_chip_white_mul(0u) != 0u) {
+        printf("FAIL chip model: full white does not take one step off 255\n");
+        errs++;
+    }
+    if (hacc_chip_alpha_blend(CHIP_B_SRC_1, CHIP_B_BACKDROP, CHIP_B_ALPHA_1) != CHIP_B_DRAWN_1 ||
+        hacc_chip_alpha_blend(CHIP_B_SRC_2, CHIP_B_BACKDROP, CHIP_B_ALPHA_2) != CHIP_B_DRAWN_2) {
+        printf("FAIL chip model: alpha blend differs from the console samples\n");
+        errs++;
+    }
+    for (v = 0u; v <= HACC_ALU_CHANNEL_MAX; v++) {
+        const uint32_t other = HACC_ALU_CHANNEL_MAX - v;
+
+        if (hacc_chip_mul(v, HACC_ALU_CHANNEL_MAX) != v || hacc_chip_mul(v, 0u) != 0u) {
+            printf("FAIL chip model: weight 255 or 0 does not keep or clear %lu\n",
+                   (unsigned long)v);
+            errs++;
+        }
+        if (hacc_chip_alpha_blend(v, other, HACC_ALU_CHANNEL_MAX) != v ||
+            hacc_chip_alpha_blend(v, other, 0u) != other) {
+            printf("FAIL chip model: alpha 255 or 0 does not give source or destination\n");
+            errs++;
+        }
+    }
+    return errs;
+}
+
 int main(void) {
     uint32_t errs = 0u;
 
@@ -659,9 +705,12 @@ int main(void) {
     /* Test 13: the thermal pass leaves the clamp set and its end call opens it */
     errs += test_thermal_end();
 
+    /* Test 14: the shared model of the chip's rounding */
+    errs += test_chip_model();
+
     if (errs != 0u) {
         return 1;
     }
-    printf("test_hacc_asm: ALL 13 SUITES PASS\n");
+    printf("test_hacc_asm: ALL 14 SUITES PASS\n");
     return 0;
 }

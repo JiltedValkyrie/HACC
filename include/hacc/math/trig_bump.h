@@ -47,7 +47,13 @@ typedef enum hacc_bump_blend {
      * the bump texture. The chip takes the level as the layer's alpha here, and on the
      * console the result is within 1 step of 255 of colour * level in each channel.
      */
-    HACC_BUMP_BLEND_TINT_LIT
+    HACC_BUMP_BLEND_TINT_LIT,
+    /*
+     * R0 = clamp(2 * R0 * level): the multiply with the result counted twice, once from each
+     * side of the blend. A fully lit texel then shows twice the colour under it, so a light
+     * can brighten a surface past its albedo.
+     */
+    HACC_BUMP_BLEND_MUL2_R0
 } hacc_bump_blend_t;
 
 /*
@@ -72,7 +78,7 @@ typedef struct hacc_bump_hdr_opts {
 } hacc_bump_hdr_opts_t;
 
 /*
- * Set how a translucent bump layer blends. The multiply and the add keep the decal texture
+ * Set how a translucent bump layer blends. The multiplies and the add keep the decal texture
  * mode, in which a black vertex colour leaves the level as the layer's colour. The tinted
  * lit blend uses the modulate mode instead: the layer's colour is then the vertex colour and
  * its alpha is the level, and blending by source alpha gives colour * level.
@@ -88,6 +94,11 @@ static inline void hacc_bump_apply_blend_(pvr_poly_cxt_t *cxt, hacc_bump_blend_t
     case HACC_BUMP_BLEND_ADD_R0:
         cxt->blend.src = PVR_BLEND_ONE;
         cxt->blend.dst = PVR_BLEND_ONE;
+        break;
+    case HACC_BUMP_BLEND_MUL2_R0:
+        /* Source weighted by R0 plus R0 weighted by the source: 2 * level * R0. */
+        cxt->blend.src = PVR_BLEND_DESTCOLOR;
+        cxt->blend.dst = PVR_BLEND_DESTCOLOR;
         break;
     case HACC_BUMP_BLEND_TINT_LIT:
         cxt->txr.env = PVR_TXRENV_MODULATE;

@@ -37,7 +37,7 @@ Rule: every pixel is shaded by the PVR. The SH-4 blends a few settings once per 
 | Alpha lane and `mask.a0` | A lerp between two pictures by a texture's alpha | 1 to 2 layers |
 | Bloom chain (`hacc_bloom_wide`) | A blurred, thresholded copy built in small targets, 96 x 64 down to 12 x 8 | 1.3 ms (measured), then 1 t to add it |
 
-**No look-up table on the picture.** A palette texture is always twiddled (PVR-072). A render target is written in raster order. So the answer to "can PAL8BPP read the scene target as a grey index" is no, unless the chip can write a twiddled target, and nothing known says it can (probe P1 checks both). A second route, reading the scene as another 16-bit format so a colour field becomes an alpha, would give a 16-level curve of the red channel only, and is not part of the design (probe P1 notes it).
+**No look-up table on the picture.** A palette texture is always twiddled (PVR-072). A render target is written in raster order. So the answer to "can PAL8BPP read the scene target as a grey index" is no. The console run confirms it (probe P1): an 8-bit palette texture is read in twiddled order even with the non-twiddled bit set in its header, and three scenes matched the twiddled reading on all 4,096 texels. A second route, reading the scene as another 16-bit format so a colour field becomes an alpha, does not work either: the target read as ARGB4444 gives its colour exactly (error 0), but its alpha cannot be used.
 
 **Gain above 1 with no render target.** The boost blend (source colour times the picture plus the picture, `x * (1 + c)`) works on the picture in R0 directly. With `c` from 0 to 1 it gives gain 1 to 2 in one untextured layer. A second boost layer gives up to x4. The existing night-vision effect already uses this (`SH4DER_LOOK_BOOST`). Keep the total gain at 2 or less, because RGB565 shows banding above that.
 
@@ -180,9 +180,9 @@ What a look does **not** reach: textures that have no table (ARGB4444 sprites, t
 
 ### 6.2 Cross-fading two looks
 
-A volume sets look A, look B and a weight. Each frame the SH-4 blends the stored tables: `entry = lerp(A, B, w)` for 1,024 palette entries and for the codebooks of the graded textures. For 1,024 entries and 20 codebooks this is about 44 KB of lerps and writes, estimated at 0.1 to 0.5 ms and only while the weight moves.
+A volume sets look A, look B and a weight. Each frame the SH-4 blends the stored tables: `entry = lerp(A, B, w)` for 1,024 palette entries and for the codebooks of the graded textures. For 1,024 entries and 20 codebooks this is about 44 KB of lerps and writes, estimated at 0.1 to 0.5 ms and only while the weight moves. The palette part is measured: 128 us for the 1,024 entries.
 
-**Rule: tables are written for the next frame, not the one being drawn.** The chip reads the palette and codebooks while it renders, so a write during a render changes the colours halfway through the frame. Keep two copies of each table and draw with one while the other is written (the PAL8 banks and the codebook textures double during a fade), then switch at the start of the next scene. Probe P5 checks what happens if this is not done.
+**Rule: write the spare bank, switch to it the next frame, and never write the bank that is being drawn.** The chip reads the palette while it renders. The console run (probe P5, six full-screen palette layers, a render of 40 ms) shows what a write during a render does: it takes effect from the next tile on, so writes a quarter, a half and three quarters of the way through the render split the picture cleanly at tile rows 5, 10 and 15, with no tile holding both old and new colours. A write after the scene is handed over but before the render starts lands fully new. A write to a bank that the render does not use leaves the picture untouched. Writing 1,024 entries costs 128 us. So keep two banks for each look table, draw with one, write the other, and point the polygons at it for the next frame. Codebooks in VRAM follow the same rule with two copies of the texture during a fade.
 
 ### 6.3 The looks
 
@@ -401,11 +401,11 @@ void hacc_ppv_set_budget_ms(hacc_ppv_t *ppv, float ms);
 
 | Probe | What it settles |
 |---|---|
-| P1 | Reading the scene target through a palette: PAL8 on a raster target at twice the width, PAL4 at four times, and with the non-twiddled flag. Expected to fail by PVR-072. Also the scene target in RGB565 read as ARGB4444, to see whether the alpha is the top four bits of red |
+| P1 (done) | A palette read of the scene target is not possible: PAL8 is always read in twiddled order, even with the non-twiddled flag. Read as ARGB4444 the target gives exact colour, and no usable alpha. The run reports PAL8 only; PAL4 is a palette texture too, and Sega's rule that palette textures are twiddled covers it |
 | P2 | The boost blend over R0: `x * (1 + c)` for c = 0.8 on all 256 grey levels, the codes it gives, the banding in RGB565 at gain 1.8, and a second boost for x4 |
 | P3 | Chromatic aberration: three textured layers with different UV windows, replace then add. The error from the white-multiply loss, the cost of a textured layer at 320 x 240 against the 1.6 ms estimate, and the 9 x 7 mesh |
 | P4 | The merged overlay: a 64 x 64 tile times the Gouraud vertex colour of an 8 x 6 mesh, in a multiply blend. How the vignette looks and what it costs against 1 t |
-| P5 | A table write during a render: what a palette write does halfway through a frame, how long 1,024 entries and 20 codebooks take to write, and the double-copy rule of 6.2 |
+| P5 (done for palettes) | A palette write during a render takes effect from the next tile on; 1,024 entries take 128 us. Still to measure: the time to rewrite 20 codebooks, and the two-bank switch in a real scene |
 | P6 | A flat fog table as a free lerp toward a colour: the codes, and which polygon types it reaches |
 | P7 | The look tables: the cel, printed and watercolour grade functions on a real textured scene, to see what the lighting side still has to supply |
 | P8 | The halftone material of 7.4 at 320 x 240: the dot size, the colour fringes from the per-channel threshold, and the cost against 7.1 ms |
@@ -418,3 +418,7 @@ void hacc_ppv_set_budget_ms(hacc_ppv_t *ppv, float ms);
 - HACC: `include/hacc/effects/post/thermal.h`, `bloom_wide.h`, `cel_ink.h`; `effects/material/cel_shade.h`; `math/blend_alu.h`, `math/lut_pal.h`; `core/asm_text.h`; `hybrid/cel_shade_vtx.h`
 - Pages in this folder: [01-shadow-map.md](01-shadow-map.md) (the white-multiply rule), [02-screen-effects.md](02-screen-effects.md) (outlines, grading, tonemap, grain, depth of field), [04-cel-shading.md](04-cel-shading.md), [08-parallax-mapping.md](08-parallax-mapping.md) (cost of a paletted layer), [09-pbr-suite-spec.md](09-pbr-suite-spec.md) (layer costs)
 - Unreal Engine post-process volumes and post-process materials (the model for the volumes and blendables): https://dev.epicgames.com/documentation/en-us/unreal-engine/post-process-effects-in-unreal-engine (address from memory, not opened)
+
+## Palette entry format
+
+A paletted layer costs about 200 us per 10,000 covered pixels with an ARGB8888 palette and 53 to 95 us with ARGB4444. Grading tables therefore default to 4444, which holds 4 bits per channel, and a scene picks 8888 only when the gradient needs the extra precision and the layer count is small. RGB565 and ARGB1555 palettes have not been measured; a probe over all four formats settles it.

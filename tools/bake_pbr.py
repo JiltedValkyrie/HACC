@@ -6,14 +6,26 @@ The tool needs no outside art: every texture comes from seeded noise, so the sam
 always writes the same bytes. It makes, for brick, stone, ground and wood:
 
   - an albedo (colour) texture, VQ-compressed or plain RGB565, twiddled, with mipmaps,
-  - a bump texture in the PowerVR bump format, twiddled, without mipmaps,
+  - a bump texture in the PowerVR bump format, twiddled, without mipmaps unless --mips is
+    given,
+  - a height texture for parallax layers: 16 height levels as a 4-bit palette index,
+    twiddled, without mipmaps unless --height-mips is given. The program that draws the
+    layers writes the palettes; none is baked here,
 
-each at 256 x 256 and at 128 x 128, plus the two 64 x 64 tiles the ground multiplies in and
-a 64 x 64 dome used to check which way the bump lighting faces.
+each at 256 x 256, 128 x 128 and 64 x 64, plus the two 64 x 64 tiles the ground multiplies in
+and a 64 x 64 dome used to check which way the bump lighting faces.
+
+Which size to load: by default the bump and height textures have no mipmaps, so a texture
+drawn with more than about one texel to a screen pixel makes the chip read texels it then
+throws away, and the texture cache misses on every pixel. Pick the size with pick_size():
+the largest size whose texels per screen pixel, side * tiles_across / screen_pixels_across,
+is at most 1. A cube face about 190 pixels across with the texture repeated 3 times across
+it wants 64.
 
 Usage:
     python tools/bake_pbr.py --out build/pbr_baked.h [--preview DIR]
-        [--materials brick,stone,ground,wood] [--size 128|256|both] [--albedo vq|rgb565]
+        [--materials brick,stone,ground,wood] [--size 64|128|256|all] [--albedo vq|rgb565]
+        [--bump-height] [--mips] [--height-mips]
 
 Layouts, and where each was taken from:
   - Twiddled order (y in the low bit of each bit pair): tools/bake_tatooine.py,
@@ -24,8 +36,13 @@ Layouts, and where each was taken from:
     1 x 1 level, then one index a block for 2 x 2 up to the full size, each level twiddled):
     KallistiOS utils/pvrtex/pvr_texture.c, MipMapOffset with vq set, and
     utils/vqenc/vqenc.c, copy_codebook and save.
+  - Bump and 4-bit mip chains (--mips, --height-mips): the RGB565 layout above, which
+    probes/14_mip_bump_pal4/main.c (mip_offset, build_bump_chain, build_pal4_chain) ran on
+    the chip; 4-bit chains use the same texel offsets at half a byte a texel.
   - Bump texel (elevation S in the high byte, direction R in the low byte):
     include/hacc/math/trig_bump.h, hacc_bump_pack_texel.
+  - 4-bit palette index texture (two texels a byte in twiddled order, the first in the low
+    four bits): KallistiOS utils/pvrtex/pvr_texture.c, the PT_PALETTE_4B case.
 """
 
 import argparse
@@ -38,8 +55,9 @@ import zlib
 import numpy as np
 
 MATERIALS = ("brick", "stone", "ground", "wood")
-SIZES = (256, 128)
-FULL = 256                 # every field is generated at this size, then halved for 128
+SIZES = (256, 128, 64)
+FULL = 256                 # every field is generated at this size, then halved for 128 and 64
+MAX_TEXELS_PER_PIXEL = 1.0  # pick_size: at most this many texels to a screen pixel
 TILE_SIDE = 64             # ground detail tile, ground macro tile and the dome
 VALUES_PER_LINE = 12
 ALIGN_BYTES = 32
@@ -65,10 +83,39 @@ GROUND_MACRO_UV_SCALE = 0.25
 GROUND_BASE_GAIN = 1.25    # makes up for the detail and macro multiplies
 
 AO_STRENGTH = 0.6
+# Materials that darken their cavities less: their recesses get dark from the lighting.
+AO_STRENGTH_OVERRIDE = {"stone": 0.2}
 AO_BLUR_RADIUS = 4         # texels at 256 x 256
 AO_DEPTH_GAIN = 2.0
 
 SEEDS = {"brick": 1100, "stone": 2200, "ground": 3300, "wood": 4400}
+
+# Brick: mortar joint width and the bevel round each brick, in texels at 256 x 256. The
+# joint is wide enough that a parallax recess a little deeper than it still shows its floor.
+BRICK_JOINT = 6
+BRICK_BEVEL = 3.0
+
+# Dry stone: rounded cobbles with wide, deep gaps between them.
+STONE_CELLS = 5            # stones along one side of the tile, before merging
+STONE_GAP = 0.055          # half the width of a gap, in cell widths
+STONE_ROUND_RADIUS = 4     # texels at 256 x 256; larger rounds the stone corners more
+STONE_ROUND_PASSES = 3
+STONE_EDGE = 0.5           # level of the rounded stone mask where a stone ends
+STONE_SHOULDER = 0.30      # cell widths from the edge of a stone to the top of its dome
+STONE_FOOT = 0.18          # height of a stone at its edge, above the gap floor
+STONE_TOP_MIN = 0.82       # each stone's top lies between this and 1
+STONE_DENTS = 0.08         # depth of the small dents on a stone's face
+STONE_GAP_COLOUR = (0.30, 0.27, 0.23)    # dark earth on the floor of the gaps
+STONE_GAP_GRAIN = 0.25    # how much the earth's brightness varies
+STONE_COLOURS = (
+    (0.44, 0.44, 0.43),    # grey
+    (0.36, 0.40, 0.46),    # blue-grey
+    (0.37, 0.43, 0.37),    # green-grey
+    (0.50, 0.38, 0.38),    # red-pink
+    (0.48, 0.46, 0.35),    # yellowish
+)
+
+HEIGHT_LEVELS = 16         # levels in a height texture: one 4-bit palette index a texel
 
 
 # ---------------------------------------------------------------------------------------
@@ -119,9 +166,10 @@ def fbm(n, f0, octaves, seed, x_stretch=1):
     return total / weight_sum
 
 
-def worley(n, f, seed):
+def worley_cells(n, f, seed):
     """Distance from each texel to the nearest (F1) and second-nearest (F2) of the random
-    points of a wrapping f x f grid, one point a cell, in cell widths."""
+    points of a wrapping f x f grid, one point a cell, in cell widths, and the number of
+    the cell (0 to f * f - 1) whose point is nearest."""
     points = np.random.default_rng(seed).random((f, f, 2))
     u = (np.arange(n) + 0.5) * f / n
     px, py = np.meshgrid(u, u)
@@ -129,6 +177,7 @@ def worley(n, f, seed):
     cy = np.floor(py).astype(int)
     f1 = np.full((n, n), 1e9)
     f2 = np.full((n, n), 1e9)
+    cell = np.zeros((n, n), dtype=np.int64)
     for dy in (-1, 0, 1):
         for dx in (-1, 0, 1):
             gx = cx + dx
@@ -136,7 +185,14 @@ def worley(n, f, seed):
             point = points[gy % f, gx % f]
             d = np.hypot(gx + point[..., 0] - px, gy + point[..., 1] - py)
             f2 = np.minimum(f2, np.maximum(f1, d))
+            cell = np.where(d < f1, (gy % f) * f + gx % f, cell)
             f1 = np.minimum(f1, d)
+    return f1, f2, cell
+
+
+def worley(n, f, seed):
+    """F1 and F2 of worley_cells, without the cell numbers."""
+    f1, f2, _ = worley_cells(n, f, seed)
     return f1, f2
 
 
@@ -150,6 +206,21 @@ def box_blur_wrap(field, radius):
     for d in range(-radius, radius + 1):
         total += np.roll(rows, d, axis=1)
     return total / (2 * radius + 1)
+
+
+def texels_per_pixel(side, tiles_across, screen_pixels_across):
+    """How many texels of a side x side texture fall on one screen pixel when the texture
+    repeats tiles_across times over something screen_pixels_across pixels wide."""
+    return side * tiles_across / max(screen_pixels_across, 1e-9)
+
+
+def pick_size(tiles_across, screen_pixels_across):
+    """The largest baked size with at most MAX_TEXELS_PER_PIXEL texels to a screen pixel at
+    the expected on-screen width, or the smallest size when even that one is too dense."""
+    for side in SIZES:
+        if texels_per_pixel(side, tiles_across, screen_pixels_across) <= MAX_TEXELS_PER_PIXEL:
+            return side
+    return SIZES[-1]
 
 
 def halve(field):
@@ -224,7 +295,7 @@ def bump_level(texels, k1, k2, k3, q):
 
 def recipe_brick(seed):
     n = FULL
-    brick_w, brick_h, joint, bevel = 64, 32, 4, 2.0
+    brick_w, brick_h, joint, bevel = 64, 32, BRICK_JOINT, BRICK_BEVEL
     y, x = np.mgrid[0:n, 0:n]
     row = y // brick_h
     shifted = (x + (row % 2) * (brick_w // 2)) % n
@@ -249,16 +320,46 @@ def recipe_brick(seed):
     return height, colour
 
 
+def stone_dome(f1, f2):
+    """How far each texel is up its stone's dome, 0 at the stone's edge to 1 on top, and
+    whether it is on a stone at all. Blurring the hard cell shapes and cutting the result
+    again rounds their corners."""
+    edge = 0.5 * (f2 - f1)                      # distance to the cell's edge, cell widths
+    soft = np.where(edge > STONE_GAP, 1.0, 0.0)
+    for _ in range(STONE_ROUND_PASSES):
+        soft = box_blur_wrap(soft, STONE_ROUND_RADIUS)
+    on_stone = soft > STONE_EDGE
+    inner = np.clip((edge - STONE_GAP) / STONE_SHOULDER, 0.0, 1.0)
+    corner = np.clip((soft - STONE_EDGE) / (1.0 - STONE_EDGE), 0.0, 1.0)
+    rise = np.where(on_stone, np.minimum(inner, corner), 0.0)
+    return np.sqrt(1.0 - (1.0 - rise) ** 2), on_stone
+
+
 def recipe_stone(seed):
+    """Rounded cobbles of varied size and colour, domed, with wide gaps at height 0."""
     n = FULL
-    f1, f2 = worley(n, 5, seed)
-    crack = smoothstep(0.0, 0.25, f2 - f1)        # 0 in a crack, 1 on a stone face
-    height = 0.7 * fbm(n, 8, 6, seed + 1) + 0.3 * crack
-    ramp = fbm(n, 8, 4, seed + 2)
-    light = np.array([0.42, 0.40, 0.37])
-    dark = np.array([0.25, 0.24, 0.22])
-    colour = lerp(dark, light, ramp[..., None]) * (0.6 + 0.4 * crack)[..., None]
-    return height, colour
+    f1, f2, cell = worley_cells(n, STONE_CELLS, seed)
+    dome, on_stone = stone_dome(f1, f2)
+    rng = np.random.default_rng(seed + 1)
+    stones = STONE_CELLS * STONE_CELLS
+    top = lerp(STONE_TOP_MIN, 1.0, rng.random(stones))[cell]
+    dents = STONE_DENTS * (fbm(n, 16, 3, seed + 2) - 0.5) * dome
+    face = STONE_FOOT + (top - STONE_FOOT - 0.5 * STONE_DENTS) * dome + dents
+    height = np.clip(np.where(on_stone, face, 0.0), 0.0, 1.0)
+
+    pick = rng.permutation(stones) % len(STONE_COLOURS)
+    tone = 0.88 + 0.24 * rng.random(stones)
+    base = np.array(STONE_COLOURS)[pick[cell]] * tone[cell][..., None]
+    # Mottled grain: broad blotches, fine speckle and a few pale flecks.
+    blotch = fbm(n, 12, 3, seed + 3)
+    speckle = pn(n, 128, seed + 4)
+    flecks = smoothstep(0.80, 0.95, pn(n, 96, seed + 5))
+    grain = 0.75 + 0.35 * blotch + 0.20 * (speckle - 0.5)
+    stone = base * grain[..., None] + 0.10 * flecks[..., None]
+    earth_grain = 1.0 + STONE_GAP_GRAIN * (fbm(n, 32, 3, seed + 6) - 0.5)
+    earth = np.array(STONE_GAP_COLOUR) * earth_grain[..., None]
+    colour = np.where(on_stone[..., None], stone, earth)
+    return height, np.clip(colour, 0.0, 1.0)
 
 
 def recipe_ground(seed):
@@ -298,13 +399,14 @@ RECIPES = {"brick": recipe_brick, "stone": recipe_stone, "ground": recipe_ground
            "wood": recipe_wood}
 
 
-def shade_albedo(height, colour, h):
-    """Albedo steps 1 and 2: darken the cavities, then divide by the brightness the diffuse
-    word gives a face-on texel, so the lit result keeps the intended brightness."""
+def shade_albedo(height, colour, h, ao_strength=AO_STRENGTH):
+    """Albedo steps 1 and 2: darken the cavities by ao_strength (0 none, 1 full), then divide
+    by the brightness the diffuse word gives a face-on texel, so the lit result keeps the
+    intended brightness."""
     radius = max(1, AO_BLUR_RADIUS * height.shape[0] // FULL)
     below = np.maximum(box_blur_wrap(height, radius) - height, 0.0)
     ao = np.clip(1.0 - AO_DEPTH_GAIN * below, 0.0, 1.0)
-    shaded = colour * lerp(1.0, ao, AO_STRENGTH)[..., None]
+    shaded = colour * lerp(1.0, ao, ao_strength)[..., None]
     return np.clip(shaded / face_on_level(h), 0.0, 1.0)
 
 
@@ -491,6 +593,76 @@ def encode_vq_mips(rgb, seed):
     return np.frombuffer(b"".join(out), dtype=np.uint8).copy(), shown
 
 
+def height_levels(height):
+    """A height field as whole levels 0 to HEIGHT_LEVELS - 1. The field's lowest point
+    becomes level 0 and its highest the top level, so every texture uses the full range."""
+    low = height.min()
+    span = max(height.max() - low, 1e-9)
+    top = HEIGHT_LEVELS - 1
+    return np.rint((height - low) * (top / span)).astype(np.uint8)
+
+
+def pack_pal4(levels):
+    """Row-order 4-bit palette indices to twiddled bytes: two texels a byte, the first of
+    each pair in the low four bits."""
+    ordered = twiddle(levels.astype(np.uint8))
+    return (ordered[0::2] | (ordered[1::2] << 4)).astype(np.uint8)
+
+
+def unpack_pal4(packed, side):
+    """The row-order indices a packed 4-bit texture holds, as the chip reads them."""
+    count = side * side
+    ordered = np.empty(count, dtype=np.uint8)
+    ordered[0::2] = packed[:count // 2] & 0x0F
+    ordered[1::2] = packed[:count // 2] >> 4
+    return ordered[make_twiddle_table(side)].reshape(side, side)
+
+
+# Height levels in a bump-format height texture, which the parallax stage's bump compare
+# (hacc_pbr_pom_t.compare = HACC_PBR_POM_COMPARE_BUMP) reads.
+BUMP_HEIGHT_LEVELS = 128
+
+# The height level the chip gives each elevation angle S, as measured. The same table as
+# hacc_pbr_pom_bump_height_of_s in include/hacc/effects/material/pbr_material.h: keep the
+# two identical.
+BUMP_HEIGHT_OF_S = np.array([
+      0,   1,   2,   3,   4,   5,   6,   7,   7,   8,   9,  10,  11,  12,  13,  14,
+     14,  15,  16,  17,  18,  19,  20,  21,  21,  22,  23,  24,  25,  26,  27,  28,
+     28,  29,  30,  31,  31,  32,  33,  34,  34,  35,  36,  37,  38,  39,  39,  40,
+     40,  41,  42,  43,  44,  45,  45,  46,  46,  47,  48,  49,  49,  50,  51,  52,
+     52,  53,  53,  54,  55,  56,  56,  57,  57,  58,  59,  60,  60,  61,  62,  62,
+     62,  63,  64,  65,  65,  66,  67,  67,  67,  68,  69,  69,  70,  71,  71,  72,
+     72,  73,  73,  74,  74,  75,  76,  76,  76,  77,  78,  78,  79,  79,  80,  80,
+     80,  81,  82,  82,  83,  83,  84,  84,  84,  85,  85,  86,  86,  87,  87,  88,
+     88,  89,  89,  90,  90,  91,  91,  92,  93,  93,  94,  94,  95,  95,  96,  96,
+     97,  97,  98,  98,  99,  99, 100, 100, 101, 101, 102, 102, 102, 103, 103, 104,
+    104, 105, 105, 106, 106, 106, 107, 107, 108, 108, 109, 109, 109, 110, 110, 110,
+    111, 111, 112, 112, 112, 113, 113, 113, 114, 114, 114, 115, 115, 115, 115, 116,
+    116, 117, 117, 117, 117, 118, 118, 118, 119, 119, 119, 120, 120, 120, 120, 120,
+    121, 121, 121, 122, 122, 122, 122, 122, 123, 123, 123, 123, 123, 124, 124, 124,
+    124, 125, 125, 125, 125, 125, 125, 125, 126, 126, 126, 126, 126, 126, 126, 126,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+], dtype=np.uint8)
+
+# The S code of each height level: the smallest S whose measured level reaches it.
+S_OF_BUMP_HEIGHT = np.searchsorted(BUMP_HEIGHT_OF_S, np.arange(BUMP_HEIGHT_LEVELS),
+                                   side="left").astype(np.uint16)
+
+
+def bump_height_levels(height):
+    """A height field as whole levels 0 to BUMP_HEIGHT_LEVELS - 1: the lowest point is 0,
+    the highest the top level."""
+    low = height.min()
+    span = max(height.max() - low, 1e-9)
+    top = BUMP_HEIGHT_LEVELS - 1
+    return np.rint((height - low) * (top / span)).astype(np.uint8)
+
+
+def encode_bump_height(levels):
+    """Row-order height levels to 16-bit bump texels: S (upper byte) holds the level, R is 0."""
+    return (S_OF_BUMP_HEIGHT[levels].astype(np.uint16) << 8).astype(np.uint16)
+
+
 def pad_to_align(values):
     """Pad an array with zeros so its byte size is a multiple of 32."""
     item = values.dtype.itemsize
@@ -523,6 +695,7 @@ class Texture:
 FMT_VQ = "(PVR_TXRFMT_RGB565 | PVR_TXRFMT_VQ_ENABLE | PVR_TXRFMT_TWIDDLED)"
 FMT_565 = "(PVR_TXRFMT_RGB565 | PVR_TXRFMT_TWIDDLED)"
 FMT_BUMP = "(PVR_TXRFMT_BUMP | PVR_TXRFMT_TWIDDLED)"
+FMT_PAL4 = "(PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_TWIDDLED)"
 
 
 def bake_albedo(name, rgb, albedo_format, seed):
@@ -536,28 +709,114 @@ def bake_albedo(name, rgb, albedo_format, seed):
     return Texture(name, values, rgb.shape[0], fmt, True, used), shown
 
 
-def bake_bump(name, normals):
+def normal_mip_levels(normals):
+    """The normals and every halved copy down to 1 x 1, smallest first. Each level averages
+    the 2 x 2 normals above it and scales the result back to unit length, so a rough patch
+    flattens as it shrinks, the way its lighting averages on screen."""
+    nx, ny, nz = normals
+    levels = [(nx, ny, nz)]
+    while nx.shape[0] > 1:
+        nx, ny, nz = halve(nx), halve(ny), halve(nz)
+        length = np.maximum(np.sqrt(nx * nx + ny * ny + nz * nz), 1e-12)
+        nx, ny, nz = nx / length, ny / length, nz / length
+        levels.append((nx, ny, nz))
+    return levels[::-1]
+
+
+def mip_chain(parts, dtype):
+    """Twiddled mip levels (smallest first) as one chain: MIP_PAD_TEXELS texels of padding
+    holding the 1 x 1 value, then each level where the one before ends. The same layout as
+    probes/14_mip_bump_pal4/main.c, mip_offset, which ran on the chip."""
+    pad = np.full(MIP_PAD_TEXELS, parts[0][0], dtype=dtype)
+    return np.concatenate([pad] + [part.astype(dtype) for part in parts])
+
+
+def mip_chain_texels(side):
+    """Texels in a whole mip chain of a side x side texture, padding included."""
+    count = MIP_PAD_TEXELS
+    while side >= 1:
+        count += side * side
+        side //= 2
+    return count
+
+
+def bake_bump(name, normals, mips=False):
+    """The bump texture of a set of normals, and its top level in row order. With mips, the
+    texture is a whole twiddled mip chain (see normal_mip_levels and mip_chain)."""
     texels = encode_bump(*normals)
     side = texels.shape[0]
-    return Texture(name, twiddle(texels), side, FMT_BUMP, False, side * side * 2), texels
+    if not mips:
+        return Texture(name, twiddle(texels), side, FMT_BUMP, False, side * side * 2), texels
+    parts = [twiddle(encode_bump(*level)) for level in normal_mip_levels(normals)]
+    chain = mip_chain(parts, np.uint16)
+    return Texture(name, chain, side, FMT_BUMP, True, len(chain) * 2), texels
 
 
-def bake_material(material, sizes, albedo_format):
-    """Bake one material at every wanted size. Returns its textures and preview sheets."""
+def height_mip_levels(height):
+    """Height levels for every mip level, smallest first. Each level halves the field and is
+    quantised against the full-size field's range, so a level index means the same height in
+    every mip level."""
+    low = height.min()
+    span = max(height.max() - low, 1e-9)
+    top = HEIGHT_LEVELS - 1
+    fields = mip_levels(height)
+    return [np.rint((f - low) * (top / span)).astype(np.uint8) for f in fields]
+
+
+def pack_pal4_chain(texels):
+    """4-bit indices already in chain order to bytes: two texels a byte, the first of each
+    pair in the low four bits."""
+    return (texels[0::2] | (texels[1::2] << 4)).astype(np.uint8)
+
+
+def bake_height(name, height, mips=False):
+    """The 4-bit height texture of a height field, and its levels in row order. With mips,
+    the texture is a whole twiddled mip chain at half a byte a texel. Probe 14 checked levels
+    6, 5 and 4 of such a chain on the chip; levels 3 to 0 (8 x 8 and smaller) are not checked
+    there."""
+    levels = height_levels(height)
+    side = levels.shape[0]
+    if not mips:
+        return Texture(name, pack_pal4(levels), side, FMT_PAL4, False, side * side // 2), levels
+    parts = [twiddle(level) for level in height_mip_levels(height)]
+    chain = pack_pal4_chain(mip_chain(parts, np.uint8))
+    return Texture(name, chain, side, FMT_PAL4, True, len(chain)), levels
+
+
+def bake_bump_height(name, height):
+    """The bump-format height texture of a height field (twiddled, no mipmaps), and its
+    levels in row order."""
+    levels = bump_height_levels(height)
+    side = levels.shape[0]
+    texels = encode_bump_height(levels)
+    return Texture(name, twiddle(texels), side, FMT_BUMP, False, side * side * 2), levels
+
+
+def bake_material(material, sizes, albedo_format, bump_height=False, mips=False,
+                  height_mips=False):
+    """Bake one material at every wanted size. Returns its textures and preview sheets.
+    With bump_height set, each size also gets a bump-format height texture (_bheight).
+    mips gives the bump texture a mip chain, height_mips the 4-bit height texture."""
     seed = SEEDS[material]
     height_full, colour_full = RECIPES[material](seed)
     h = WRAP_H[material]
+    ao = AO_STRENGTH_OVERRIDE.get(material, AO_STRENGTH)
     textures = []
     sheets = {}
     for n in sizes:
         height = resize_to(height_full, n)
         colour = resize_to(colour_full, n)
         albedo, shown = bake_albedo(f"pbr_{material}_{n}_albedo",
-                                    shade_albedo(height, colour, h), albedo_format, seed + n)
+                                    shade_albedo(height, colour, h, ao), albedo_format, seed + n)
         bump, texels = bake_bump(f"pbr_{material}_{n}_bump",
-                                 normals_from_height(height, RELIEF_G[material]))
-        textures += [albedo, bump]
+                                 normals_from_height(height, RELIEF_G[material]), mips)
+        relief, levels = bake_height(f"pbr_{material}_{n}_height", height, height_mips)
+        textures += [albedo, bump, relief]
+        if bump_height:
+            bheight, _ = bake_bump_height(f"pbr_{material}_{n}_bheight", height)
+            textures.append(bheight)
         sheets[f"{material}_{n}"] = preview_sheet(shown, texels, h)
+        sheets[f"{material}_{n}_height"] = height_picture(levels)
     return textures, sheets
 
 
@@ -609,6 +868,12 @@ def preview_sheet(albedo, texels, h):
     return np.concatenate([albedo, bump_as_normal_map(texels), grey, albedo * grey], axis=1)
 
 
+def height_picture(levels):
+    """The height levels as a grey picture, level 0 black and the top level white."""
+    grey = levels.astype(np.float64) / (HEIGHT_LEVELS - 1)
+    return np.repeat(grey[..., None], 3, axis=2)
+
+
 # ---------------------------------------------------------------------------------------
 # Header
 # ---------------------------------------------------------------------------------------
@@ -636,7 +901,7 @@ def emit_texture_constants(lines, tex):
     lines.append("")
 
 
-def write_header(path, textures, materials, command):
+def write_header(path, textures, materials, command, bump_height=False):
     lines = [
         "/*",
         " * PBR material textures for HACC. Generated file: do not edit and do not commit.",
@@ -669,6 +934,13 @@ def write_header(path, textures, materials, command):
         lines.append(f"#define PBR_{upper}_K2     {k2}")
         lines.append(f"#define PBR_{upper}_K3     {k3}")
         lines.append("")
+    lines.append("/* Height levels in a _height texture: a 4-bit palette index a texel. */")
+    lines.append(f"#define PBR_HEIGHT_LEVELS {HEIGHT_LEVELS}")
+    lines.append("")
+    if bump_height:
+        lines.append("/* Height levels in a _bheight texture: the bump elevation S a texel. */")
+        lines.append(f"#define PBR_BUMP_HEIGHT_LEVELS {BUMP_HEIGHT_LEVELS}")
+        lines.append("")
     if "ground" in materials:
         lines.append("/* How many times the ground's detail and macro tiles repeat per base UV. */")
         lines.append(f"#define PBR_GROUND_DETAIL_UV_SCALE {GROUND_DETAIL_UV_SCALE:.2f}f")
@@ -696,7 +968,7 @@ def print_vram_table(textures, materials, sizes):
     for material in materials:
         for n in sizes:
             total = sum(by_name[f"pbr_{material}_{n}_{kind}"].used_bytes
-                        for kind in ("albedo", "bump"))
+                        for kind in ("albedo", "bump", "height"))
             if material == "ground":
                 total += by_name["pbr_ground_detail"].used_bytes
                 total += by_name["pbr_ground_macro"].used_bytes
@@ -704,12 +976,14 @@ def print_vram_table(textures, materials, sizes):
     print(f"  everything: {sum(tex.used_bytes for tex in textures)}")
 
 
-def bake_all(materials, sizes, albedo_format):
+def bake_all(materials, sizes, albedo_format, bump_height=False, mips=False,
+             height_mips=False):
     """Bake every texture. Returns the textures in header order and the preview sheets."""
     textures = []
     sheets = {}
     for material in materials:
-        made, made_sheets = bake_material(material, sizes, albedo_format)
+        made, made_sheets = bake_material(material, sizes, albedo_format, bump_height, mips,
+                                          height_mips)
         textures += made
         sheets.update(made_sheets)
     if "ground" in materials:
@@ -727,19 +1001,28 @@ def main(argv=None):
     parser.add_argument("--preview", default=None, help="folder for preview PNG pictures")
     parser.add_argument("--materials", default=",".join(MATERIALS),
                         help="comma-separated list from: " + ", ".join(MATERIALS))
-    parser.add_argument("--size", default="both", choices=("128", "256", "both"))
+    parser.add_argument("--size", default="all", choices=("64", "128", "256", "all", "both"),
+                        help="one size, or all of them (both is the old name for all)")
     parser.add_argument("--albedo", default="vq", choices=("vq", "rgb565"))
+    parser.add_argument("--bump-height", action="store_true",
+                        help="also bake a bump-format height texture (_bheight) for each "
+                             "material and size, for the parallax stage's bump compare")
+    parser.add_argument("--mips", action="store_true",
+                        help="give each material's bump texture a whole mip chain")
+    parser.add_argument("--height-mips", action="store_true",
+                        help="give each material's 4-bit height texture a whole mip chain")
     args = parser.parse_args(argv)
 
     materials = [m for m in args.materials.split(",") if m]
     unknown = [m for m in materials if m not in MATERIALS]
     if unknown:
         parser.error("unknown material: " + ", ".join(unknown))
-    sizes = list(SIZES) if args.size == "both" else [int(args.size)]
+    sizes = list(SIZES) if args.size in ("all", "both") else [int(args.size)]
 
-    textures, sheets = bake_all(materials, sizes, args.albedo)
+    textures, sheets = bake_all(materials, sizes, args.albedo, args.bump_height, args.mips,
+                                args.height_mips)
     command = "python tools/bake_pbr.py " + " ".join(argv if argv is not None else sys.argv[1:])
-    write_header(args.out, textures, materials, command.strip())
+    write_header(args.out, textures, materials, command.strip(), args.bump_height)
     print_vram_table(textures, materials, sizes)
     if args.preview:
         os.makedirs(args.preview, exist_ok=True)

@@ -24,6 +24,7 @@
 #include "sh4der_netload.h"
 #endif
 #include "hacc/hacc.h"
+#include "hacc/math/chip_model.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -56,9 +57,6 @@
 #define CHANNEL_MASK     0xffu
 #define RED_SHIFT        16u
 #define GREEN_SHIFT      8u
-
-/* The chip multiplies a value by a full-white colour as times 255, shifted right by this. */
-#define WHITE_MUL_SHIFT  8u
 
 /* The highest level the bump unit has been seen to return. */
 #define BUMP_LEVEL_TOP   252u
@@ -281,16 +279,6 @@ static uint32_t rgb_max_diff(uint32_t a, uint32_t b) {
         d = db;
     }
     return d;
-}
-
-/* One channel after the chip multiplies it by a full-white colour: times 255 / 256. */
-static uint32_t white_mul(uint32_t v) {
-    return (v * CHANNEL_MASK) >> WHITE_MUL_SHIFT;
-}
-
-/* One channel c of R0 after a multiply layer whose source level is level. */
-static uint32_t mul_ref(uint32_t c, uint32_t level) {
-    return (c * hacc_kbyte(level)) >> 8;
 }
 
 /* Elevation and azimuth of the reference pattern at column x, row y of the 32 x 32 tile. */
@@ -601,8 +589,8 @@ static uint32_t want_decal(uint32_t x, uint32_t y) {
 
 /* A vertex colour after the chip multiplies it by the white the bump texel counts as. */
 static uint32_t white_mul_rgb(uint32_t argb) {
-    return pack_rgb(white_mul(red_of(argb)), white_mul(green_of(argb)),
-                    white_mul(blue_of(argb)));
+    return pack_rgb(hacc_chip_white_mul(red_of(argb)), hacc_chip_white_mul(green_of(argb)),
+                    hacc_chip_white_mul(blue_of(argb)));
 }
 
 /* The flat colour a modulated bump layer shows: the vertex colour times white. */
@@ -623,17 +611,17 @@ static uint32_t want_tint_lit(uint32_t x, uint32_t y) {
     const uint32_t level = blue_of(ref[y * TILE + x]);
     const uint32_t tint = white_mul_rgb(P2_TINT_ARGB);
 
-    return pack_rgb(mul_ref(red_of(tint), level), mul_ref(green_of(tint), level),
-                    mul_ref(blue_of(tint), level));
+    return pack_rgb(hacc_chip_mul(red_of(tint), level), hacc_chip_mul(green_of(tint), level),
+                    hacc_chip_mul(blue_of(tint), level));
 }
 
 /* P1_MUL_ARGB multiplied by the reference level, as the multiply blend does it. */
 static uint32_t want_mul(uint32_t x, uint32_t y) {
     const uint32_t level = blue_of(ref[y * TILE + x]);
 
-    return pack_rgb(mul_ref(red_of(P1_MUL_ARGB), level),
-                    mul_ref(green_of(P1_MUL_ARGB), level),
-                    mul_ref(blue_of(P1_MUL_ARGB), level));
+    return pack_rgb(hacc_chip_mul(red_of(P1_MUL_ARGB), level),
+                    hacc_chip_mul(green_of(P1_MUL_ARGB), level),
+                    hacc_chip_mul(blue_of(P1_MUL_ARGB), level));
 }
 
 /* P1_ADD_ARGB plus the reference level, clamped at 255. */

@@ -136,19 +136,31 @@ static inline void hacc_lut_fill_cel(uint32_t out[HACC_LUT_SIZE], uint32_t bands
 
 #ifdef _arch_dreamcast
 #include <kos.h>
+#include "../core/palette_format.h"
 
 /*
- * Write a table into palette bank 0..3 (higher bank numbers wrap). This also sets the
- * palette format to ARGB8888 for every bank.
+ * Write a table of ARGB8888 entries into palette bank 0..3 (higher bank numbers wrap),
+ * packed in the palette format the chip holds now. The format is not changed: under the
+ * default ARGB4444 each channel of the table keeps its top 4 bits.
  */
-static inline void hacc_lut_upload_bank(uint32_t bank, const uint32_t tbl[HACC_LUT_SIZE]) {
+static inline void hacc_lut_write_bank(uint32_t bank, const uint32_t tbl[HACC_LUT_SIZE]) {
     uint32_t i;
     const uint32_t base = (bank & HACC_LUT_BANK_MASK) * HACC_LUT_SIZE;
+    const hacc_palette_format_t fmt = hacc_palette_format_get();
 
-    pvr_set_pal_format(PVR_PAL_ARGB8888);
     for (i = 0u; i < HACC_LUT_SIZE; i++) {
-        pvr_set_pal_entry(base + i, tbl[i]);
+        pvr_set_pal_entry(base + i, hacc_palette_pack_as(fmt, tbl[i]));
     }
+}
+
+/*
+ * Set the palette format to ARGB8888 for the whole frame (through hacc_palette_format_set),
+ * then write a table into palette bank 0..3 with full 8-bit channels. For programs whose
+ * lookup tables need 8 bits; call it only while the chip is idle, as the format rule says.
+ */
+static inline void hacc_lut_upload_bank(uint32_t bank, const uint32_t tbl[HACC_LUT_SIZE]) {
+    hacc_palette_format_set(HACC_PALETTE_ARGB8888);
+    hacc_lut_write_bank(bank, tbl);
 }
 
 /*
