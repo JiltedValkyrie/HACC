@@ -12,6 +12,8 @@
 - [Setup](setup.md): How to run the host test, fetch the pinned dependencies, build the Dreamcast programs and send one to a console
 - [Documentation](documentation.md): How the library is organised, the registers it exposes, and how to write a pass in C or in assembly text
 - [Recommended settings](recommended-settings.md): Render-target sizes and settings that are known to work, and the chip pitfalls to stay clear of
+- [Tactical thermal & NVG visor](tac_thermal.md): Zero-readback dual-bank `PAL8BPP` thermal and night-vision palette ramps plus 64×64 grain/scanline overlay
+- [Depth-gated depth of field](dof_depth.md): Hardware ISP Z-gated Depth of Field sharing the bloom RTT, plus radial scope focus ring
 - [Surface materials](pbr-materials.md): How to give a mesh a lit material drawn as layers over its own triangles: texture baking, the material routines, light words, the draw order and the rules the chip sets
 - [Twin sun bloom guide](twin-sun-bloom-guide.md): Walk-through of the 640 x 480 bloom demo: its passes, its settings, its pitfalls and its asset credit
 - [Retained bloom](retained-bloom.md): How to add the bloom that keeps the CPU and GPU overlap to a KallistiOS game: load-time set-up, per-frame calls, the render-done hook, video memory and pitfalls

@@ -19,6 +19,8 @@ This wiki is for programmers who build Dreamcast software with KallistiOS and wa
 | [Setup](setup.md) | How to run the tests on a PC (`make test-host`), fetch the libraries the Dreamcast programs need (`make deps`), build the demos and hardware test programs (`make all`), and send one to a console. |
 | [Documentation](documentation.md) | How the headers in `include/hacc/` are organised, what each group is for, and how to write a short program for the chip as assembly text with `hacc_asm`. |
 | [Recommended Settings](recommended-settings.md) | The settings that are known to work on a console, and the hardware faults to steer around. |
+| [Tactical Thermal & NVG Visor](tac_thermal.md) | Zero-readback dual-bank `PAL8BPP` thermal imaging and phosphor night-vision ramps with grain/scanline overlay. |
+| [Depth-Gated Depth of Field](dof_depth.md) | Hardware ISP Z-gated Depth of Field sharing the bloom RTT, plus radial scope focus ring. |
 | [Surface Materials](pbr-materials.md) | How to give a mesh a lit material (brick, stone, ground, wood, painted): baking the textures, building a material, setting the light and drawing it, with the rules the chip sets. |
 | [Twin Sun Bloom Guide](twin-sun-bloom-guide.md) | A worked example: the settings and steps behind the `640 x 480` desert demo with two suns and a soft glow around bright areas (bloom). |
 | [Screenshots](screenshots.md) | Pictures captured from a retail Dreamcast running the demos. |
