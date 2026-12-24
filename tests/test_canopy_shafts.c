@@ -46,6 +46,15 @@ int main(void) {
         printf("FAIL gas mid fade too low\n");
         failed++;
     }
+    {
+        const float sl_pos = hacc_canopy_shaft_slant_from_sun(0.5f, 0.8f, 110.0f);
+        const float sl_neg = hacc_canopy_shaft_slant_from_sun(-0.5f, 0.8f, 110.0f);
+
+        if (!(sl_pos < 0.0f && sl_neg > 0.0f)) {
+            printf("FAIL shaft slant signs pos=%g neg=%g\n", sl_pos, sl_neg);
+            failed++;
+        }
+    }
     if (failed != 0) {
         printf("test_canopy_shafts: %d FAILED\n", failed);
         return 1;

@@ -196,6 +196,22 @@ static inline float hacc_canopy_gas_fade(float cam_dist_m,
     return hacc_cs_clampf_(base_alpha * near_w * far_w, 0.0f, 1.0f);
 }
 
+/** \brief Compute horizontal shaft slant in pixels from camera-space sun direction. */
+static inline float hacc_canopy_shaft_slant_from_sun(float sun_view_x,
+                                                     float sun_view_y,
+                                                     float base_px) {
+    const float mag = (sun_view_x < 0.0f ? -sun_view_x : sun_view_x)
+                    + (sun_view_y < 0.0f ? -sun_view_y : sun_view_y);
+
+    if (mag <= 1e-4f) {
+        return 0.0f;
+    }
+    const float sy = (sun_view_y > 0.25f) ? sun_view_y : 0.25f;
+
+    return hacc_cs_clampf_(-sun_view_x * hacc_cs_invf_(sy) * base_px,
+                           -2.0f * base_px, 2.0f * base_px);
+}
+
 #ifdef _arch_dreamcast
 /** \brief Compile an additive PVR2 header for zero-VRAM canopy lightshaft ribbons. */
 static inline void hacc_canopy_shaft_build_cxt(pvr_poly_cxt_t *cxt,
@@ -210,7 +226,7 @@ static inline void hacc_canopy_shaft_build_cxt(pvr_poly_cxt_t *cxt,
     cxt->depth.write = PVR_DEPTHWRITE_DISABLE;
     cxt->blend.src = PVR_BLEND_SRCALPHA;
     cxt->blend.dst = PVR_BLEND_ONE;
-    cxt->txr.env = PVR_TXRENV_MODULATE;
+    cxt->txr.env = PVR_TXRENV_MODULATEALPHA;
     cxt->txr.uv_clamp = PVR_UVCLAMP_V;
 }
 
@@ -227,7 +243,7 @@ static inline void hacc_canopy_gas_build_cxt(pvr_poly_cxt_t *cxt,
     cxt->depth.write = PVR_DEPTHWRITE_DISABLE;
     cxt->blend.src = PVR_BLEND_SRCALPHA;
     cxt->blend.dst = PVR_BLEND_INVSRCALPHA;
-    cxt->txr.env = PVR_TXRENV_MODULATE;
+    cxt->txr.env = PVR_TXRENV_MODULATEALPHA;
     cxt->txr.uv_clamp = PVR_UVCLAMP_UV;
 }
 #endif

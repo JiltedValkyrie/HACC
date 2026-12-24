@@ -262,7 +262,7 @@ static inline void hacc_cloud_horizon_build_cxt(pvr_poly_cxt_t *cxt,
     cxt->depth.write = PVR_DEPTHWRITE_DISABLE;
     cxt->blend.src = PVR_BLEND_SRCALPHA;
     cxt->blend.dst = PVR_BLEND_INVSRCALPHA;
-    cxt->txr.env = PVR_TXRENV_MODULATE;
+    cxt->txr.env = PVR_TXRENV_MODULATEALPHA;
     cxt->txr.uv_clamp = PVR_UVCLAMP_V;
 }
 #endif
