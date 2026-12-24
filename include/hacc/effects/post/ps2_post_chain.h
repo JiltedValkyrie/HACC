@@ -7,8 +7,8 @@
  * PURPOSE.
  *   Unifies the MGS3 Dreamcast post-process stack into one VRAM-budgeted, overlap-safe plan
  *   that composes existing HACC modules without duplicating them:
- *     - Async retained bloom (bloom_retained.h, 82.1 KiB VRAM when enabled).
- *     - Hardware ISP depth-gated DoF (dof_depth.h, 0 KiB when sharing bloom RTT).
+ *     - Screen bloom (bloom.h) samples the preceding RGB565 frame.
+ *     - Hardware ISP depth-gated DoF (dof_depth.h, 16 KiB private target).
  *     - Dual-bank PAL8BPP thermal / NVG visor (tac_thermal.h, 8 KiB grain tile).
  *     - Lightweight UV-wobble shimmer / refraction offset evaluator.
  *     - Radial vignette vertex-alpha helper for a single combined overlay quad.
@@ -16,8 +16,8 @@
  *       emits one untextured boost pass x * (1 + c); zero PAL8BPP LUT reads on raster RTTs).
  *
  * OVERLAP RULE.
- *   Every RTT pass is scheduled in the asynchronous end-of-render phase with 1-frame lag so
- *   the SH-4 never waits synchronously mid-frame (`sync_waits_midframe == 0u`).
+ *   Bloom samples the previous screen during the translucent list. Supply completed
+ *   textures for effects that need a separate target. The planner schedules no renders.
  */
 
 #ifndef HACC_EFFECTS_PS2_POST_CHAIN_H
@@ -92,7 +92,7 @@ extern "C" {
 #endif
 
 /* Estimated VRAM footprints in bytes for optional passes. */
-#define HACC_PS2_POST_BLOOM_VRAM_BYTES    84032u
+#define HACC_PS2_POST_BLOOM_VRAM_BYTES    0u
 #define HACC_PS2_POST_DOF_OWN_VRAM_BYTES  16384u
 #define HACC_PS2_POST_VISOR_VRAM_BYTES     8192u
 #define HACC_PS2_POST_SHIMMER_VRAM_BYTES  32768u
@@ -110,8 +110,7 @@ typedef struct hacc_ps2_post_plan {
     uint32_t active_flags;
     uint32_t vram_bytes;
     uint32_t sync_waits_midframe;
-    bool bloom_async_retained;
-    bool dof_shares_bloom_rtt;
+    bool bloom_front_buffer;
     bool pal8_rtt_lut_allowed;
 } hacc_ps2_post_plan_t;
 
@@ -137,8 +136,7 @@ static inline void hacc_ps2_post_plan(uint32_t requested_flags,
     if (free_vram_bytes > reserve_vram_bytes) {
         usable = free_vram_bytes - reserve_vram_bytes;
     }
-    out->bloom_async_retained = false;
-    out->dof_shares_bloom_rtt = false;
+    out->bloom_front_buffer = false;
     out->pal8_rtt_lut_allowed = false;
     out->sync_waits_midframe = 0u;
 
@@ -146,13 +144,10 @@ static inline void hacc_ps2_post_plan(uint32_t requested_flags,
         && used + HACC_PS2_POST_BLOOM_VRAM_BYTES <= usable) {
         used += HACC_PS2_POST_BLOOM_VRAM_BYTES;
         active |= HACC_PS2_POST_FLAG_BLOOM;
-        out->bloom_async_retained = true;
+        out->bloom_front_buffer = true;
     }
     if ((requested_flags & HACC_PS2_POST_FLAG_DOF) != 0u) {
-        if ((active & HACC_PS2_POST_FLAG_BLOOM) != 0u) {
-            active |= HACC_PS2_POST_FLAG_DOF;
-            out->dof_shares_bloom_rtt = true;
-        } else if (used + HACC_PS2_POST_DOF_OWN_VRAM_BYTES <= usable) {
+        if (used + HACC_PS2_POST_DOF_OWN_VRAM_BYTES <= usable) {
             used += HACC_PS2_POST_DOF_OWN_VRAM_BYTES;
             active |= HACC_PS2_POST_FLAG_DOF;
         }

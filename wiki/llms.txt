@@ -13,14 +13,14 @@
 - [Documentation](documentation.md): How the library is organised, the registers it exposes, and how to write a pass in C or in assembly text
 - [Recommended settings](recommended-settings.md): Render-target sizes and settings that are known to work, and the chip pitfalls to stay clear of
 - [Tactical thermal & NVG visor](tac_thermal.md): Zero-readback dual-bank `PAL8BPP` thermal and night-vision palette ramps plus 64×64 grain/scanline overlay
-- [Depth-gated depth of field](dof_depth.md): Hardware ISP Z-gated Depth of Field sharing the bloom RTT, plus radial scope focus ring
+- [Depth-gated depth of field](dof_depth.md): Hardware ISP Z-gated Depth of Field using a separate blur target, plus radial scope focus ring
 - [Searchlight cone](searchlight_cone.md): Sweeping volumetric searchlight cone, ground ellipse, and stealth containment helper
 - [Volumetric cloud horizon](cloud_horizon.md): Async high-altitude cloud-sea and concentric horizon skirt presets (`96 x 64` or `0` B reused)
 - [Canopy lightshafts and fog-gas](canopy_shafts.md): Zero-VRAM additive canopy lightshaft ribbons and soft grounded dust/fog-gas fade helper
 - [PS2 post-process chain](ps2_post_chain.md): Non-blocking VRAM-gated post-process coordinator with PVR-072-safe exposure split and vignette
 - [Surface materials](pbr-materials.md): How to give a mesh a lit material drawn as layers over its own triangles: texture baking, the material routines, light words, the draw order and the rules the chip sets
 - [Twin sun bloom guide](twin-sun-bloom-guide.md): Walk-through of the 640 x 480 bloom demo: its passes, its settings, its pitfalls and its asset credit
-- [Retained bloom](retained-bloom.md): How to add the bloom that keeps the CPU and GPU overlap to a KallistiOS game: load-time set-up, per-frame calls, the render-done hook, video memory and pitfalls
+- [Screen bloom](bloom.md) covers bank selection, stride and submission.
 - [Moving to the current bloom](bloom-migration.md): Header moves since the early layout and what to change in the includes
 - [Benchmarks](benchmarks.md): Timings and arithmetic checks recorded from the demos and probes on a retail console
 - [Screenshots](screenshots.md): Pictures captured from the demos
@@ -43,7 +43,7 @@
 - [include/hacc/core/](../include/hacc/core/): Shared types, store-queue quad senders, the instruction set and its CPU reference, render-to-texture passes, and virtual registers held in video memory
 - [include/hacc/core/asm_text.h](../include/hacc/core/asm_text.h): `hacc_asm(text, &prog, HACC_ASM_IN_...)`. Parses assembly text once at load time into a program, and reports the line and column of a mistake
 - [include/hacc/math/](../include/hacc/math/): One header for each arithmetic operation the chip can do: blend arithmetic, palette lookup tables, signed YUV, bump lighting, fog ramp, mip blur, clamp compare, sampling
-- [include/hacc/effects/post/](../include/hacc/effects/post/): Full-screen effects: ink outline, wide bloom, neon edge, thermal remap
+- [include/hacc/effects/post/](../include/hacc/effects/post/): Full-screen effects: ink outline, screen bloom, neon edge, thermal remap
 - [include/hacc/effects/material/](../include/hacc/effects/material/): Cartoon shading through a palette ramp, polygon headers for ink outline hulls, and `pbr_material.h`: lit surface materials (brick, stone, ground, wood, painted) drawn as layers over a mesh
 - [include/hacc/effects/volume/](../include/hacc/effects/volume/): Volumetric cloud: noise, density bake and lit slices
 - [include/hacc/graph/](../include/hacc/graph/): Node descriptions and a layer and time estimate for a visual graph editor

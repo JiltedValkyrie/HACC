@@ -1,15 +1,15 @@
 # Twin Sun Late Evening Sand Planet Bloom
 
-This guide explains how the desert demo with two suns is built, and which settings give it its look. The demo is `examples/tatooine_bloom_640/main.c`. It draws a homestead dome and moisture vaporators on a sand plain at the full `640 x 480` screen size, with a soft glow around the suns and the horizon. That glow is called bloom, and it comes from `include/hacc/effects/post/bloom_wide.h`.
+This guide explains how the desert demo with two suns is built, and which settings give it its look. The demo is `examples/tatooine_bloom_640/main.c`. It draws a homestead dome and moisture vaporators on a sand plain at the full `640 x 480` screen size, with a soft glow around the suns and the horizon. That glow is called bloom, and it comes from `include/hacc/effects/post/bloom.h`.
 
 The page is for a programmer who wants to run the demo, or to reuse its bloom settings in a scene of their own. You will learn:
 
 - how to build and run the demo,
-- how a frame is put together from six render passes,
+- how the translucent list adds the glow,
 - every setting the demo uses, in tables you can copy from,
 - the mistakes that are easy to make.
 
-Measured timings from a retail console are on the [Benchmarks](benchmarks.md) page, which records `29.9 FPS` for this demo.
+The pictures and six-pass timings on the benchmark page cover a separate workload.
 
 ## What it looks like
 
@@ -42,61 +42,41 @@ You need the Dreamcast toolchain and the pinned dependencies first. [Setup](setu
 
 | Button | What it does |
 | --- | --- |
-| A | Turns the bloom on and off. With bloom off, the film grain is off too. |
+| A | Toggles bloom while keeping the other effects unchanged. |
 | B | Shows and hides the performance display in the top-left corner. |
-| START | Quits. The console goes back to its loader by itself. |
+| X | Freezes or resumes the camera, animation and film grain. |
+| START | Quits to the loader. |
+
+For matching photos, press X to freeze the view and B to hide the display. Photograph
+the scene, press A, let the glow settle for several frames, then take the second photo.
+Bloom starts enabled.
+
+The startup GPU row compares eight frames per setting with the same view and no HUD.
+OFF and ON show the means in milliseconds. ADD shows the increase, floored at zero.
+The live graphs track the current mode. Read timings on the console.
 
 ### The screenshot build
 
-`make tatooine-shot` builds `build/hacc_tatooine_640_shot.elf`, a version that needs no controller. It saves one picture without bloom, runs the bloom scene for 30 seconds (or until START), saves a second picture, prints the frame rate and quits. The pictures are written through the loader to the PC. Set where they go with the make variable `SHOT_DIR`, or the whole file name prefix with `TATOOINE_SHOT_PREFIX`. This target is not part of `make all`.
+`make tatooine-shot` builds `build/hacc_tatooine_640_shot.elf` for dcload.
+It saves two views at the same scene time with the HUD hidden. The first has bloom off
+and the second has bloom on. Both use the same grain and lighting. Set `SHOT_DIR` to
+the screenshot folder. After capture the demo measures the animated scene for 30 seconds
+or until START. Use the interactive `tatooine` target for an SD card.
+
+For a Flycast preview, enable framebuffer emulation and per-pixel transparency sorting.
+The DirectX 11 per-pixel renderer supports the secondary accumulation buffer. The regular
+DirectX 11 renderer can wash out the image even with framebuffer emulation enabled.
 
 ## How a frame is built
-
-The graphics chip (the PowerVR, or PVR) draws the frame in six passes. The first five are small pictures drawn into textures instead of onto the screen; this is called render to texture. Drawing them small is what makes a wide glow cheap: each pass blurs a picture half the size of the one before, so a few texels of blur at the smallest size cover a large part of the screen. The sixth pass draws the real scene at full size and adds the glow on top.
-
-| Pass | Picture size (texture size) | What it draws | Function |
-| --- | --- | --- | --- |
-| 0 | `96 x 64` (`128 x 64`) | A dark copy of the sky and horizon, the two suns as soft discs, a flare where the horizon dips, and the dome as a dark shape so the glow cannot leak through it. Then everything below a brightness threshold is removed. | `hacc_bloom_wide_extract` |
-| 1 | `48 x 32` (`64 x 32`) | First blur of pass 0. | `hacc_bloom_wide_blur1` |
-| 2 | `24 x 16` (`32 x 32`) | Second blur, of pass 1. | `hacc_bloom_wide_blur2` |
-| 3 | `12 x 8` (`32 x 32`) | Third and widest blur, of pass 2. | `hacc_bloom_wide_blur3` |
-| 4 | `48 x 32` (`64 x 32`) | The three blurs added into one glow texture. | `hacc_bloom_wide_combine` |
-| 5 | `640 x 480` (the screen) | The full scene, two banks of mist, blowing sand, the glow added on top, extra brightness at the suns, the sharp sun discs, film grain and the performance display. | `hacc_bloom_wide_composite` |
-
-Each blur reads its source five times: once in the centre and once at each of the four diagonal corners. The centre is drawn first and the four corners are added on top.
-
-While the chip draws pass 5, the main processor (the SH-4) is free. The demo uses that time to prepare the three largest meshes of the next frame. [Preparing the next frame while the chip draws](#preparing-the-next-frame-while-the-chip-draws) explains how.
+The demo draws one scene. [Screen bloom](bloom.md) uses depths 36 to 41 and tint `0xff503828u`.
+Only the area between (224, 64) and (512, 320) around the two suns receives bloom.
+The other effects cover their normal areas.
 
 ## Settings
 
-All values below are the ones in `examples/tatooine_bloom_640/main.c`. Colours are written as `0xAARRGGBB`. Screen positions are in `640 x 480` pixels; the demo scales them down for the small passes. Depth values (`z`) only decide what is drawn in front of what: a larger number is nearer the viewer.
+All values below are the ones in `examples/tatooine_bloom_640/main.c`. Colours are written as `0xAARRGGBB`. Screen positions are in `640 x 480` pixels. Depth values (`z`) only decide what is drawn in front of what: a larger number is nearer the viewer.
 
-### Bloom
-
-`hacc_bloom_wide_init` takes the five textures with their picture and texture sizes, as listed in the pass table. From them it works out how far apart the blur samples sit: `0.75` of a source texel in each direction (`HACC_BLOOM_TAP_OFFSET_TEXELS`).
-
-| Setting | Value | What it does |
-| --- | --- | --- |
-| Threshold (`hacc_bloom_wide_extract`, `thr`) | `0xffa49492u` | Brightness subtracted from pass 0. Only what is brighter than this glows. |
-| Gain (`gain_shifts`) | `0` | Number of times the result is doubled after the subtraction. |
-| Extract depth (`z0`) | `10.0f` | Depth of the subtraction layers in pass 0. |
-| Blur centre weight (`w_center`) | `0x44444242u` | How much the centre sample counts, in all three blurs. |
-| Blur corner weight (`w_corner`) | `0x2f2f2d2du` | How much each of the four corner samples counts. |
-| Merge weights (`hacc_bloom_wide_combine`) | `0x7264605au`, `0x947c7670u`, `0xb8948a82u` | Strength of the first, second and third blur in the glow texture. |
-| Glow depth (`hacc_bloom_wide_composite`, `z`) | `40.0f` | Depth of the glow in pass 5. |
-| Glow tint, top and bottom | `0xffffede6u`, `0xffffdfd6u` | Colour the glow is multiplied by at the top and at the bottom of the screen. |
-
-### What feeds the glow (pass 0)
-
-| Item | Position | Size | Colours, centre to edge |
-| --- | --- | --- | --- |
-| Horizon flare | `(365, 330)` | `150 x 52` (half-widths) | `0xfff8e0d4u` to `0x00ffc8b4u` |
-| Upper sun, soft | `(332, 146)` | radius `42` | `0xffffffffu`, `0xfffff2e4u`, `0x00ffd8c8u` |
-| Lower sun, soft | `(434, 236)` | radius `31` | `0xffffece0u`, `0xffffd6c4u`, `0x00f8bca8u` |
-| Dome as a dark shape (`hdr_occ_lit`) | where the dome stands | | face colour `(0.05, 0.03, 0.02)` |
-| Sky, top to bottom | rows `0`, `195`, `356`, `480` | | `0xff241418u`, `0xff52343cu`, `0xffa88682u`, `0xff000000u` |
-
-### Sky, fog and suns on the screen (pass 5)
+### Sky, fog and suns on the screen
 
 | Item | Value |
 | --- | --- |
@@ -109,7 +89,7 @@ All values below are the ones in `examples/tatooine_bloom_640/main.c`. Colours a
 | Sharp lower sun disc (`z = 47.0f`, `40` segments) | radius `32`, same edges, colours `0xfffff4e2u`, `0xffffe4c8u`, `0x00ffcab4u` |
 | Cloud wisps across the lower sun (`z = 47.5f`) | three soft ovals that sway sideways by `4.0f * sin(0.25f * t)` pixels |
 
-The sharp discs are drawn after the glow so the edge of each sun stays crisp inside it. With bloom off, the same discs and wisps are drawn far back (`z = 0.002f` and `0.003f`), behind the scene.
+Both settings draw the sharp discs, hotspots and wisps at the same depths.
 
 ### Lighting the dome and the near vaporator
 
@@ -166,13 +146,13 @@ Blowing sand is 28 thin see-through streaks between distance `2.6` and `21.1`, c
 | Dome, vaporators, spinning parts | Baked triangle strips, with headers made by `sh4der_dense_lit_header`. The chip stores these strips in pieces of six triangles, which takes less of its vertex memory. |
 | Sand and horizon ridge | Long strips built each frame. Their headers (`hdr_sand`, `hdr_ridge`) get the same six-triangle setting from `sh4der_dense_strip6`. |
 | Sand, shadows under the dome and vaporator, blowing sand, mist | Each point goes through the SH-4's transform matrix (`load_point_matrix`, then `project_point`), the same way the mesh vertices do. |
-| Vertex memory guard | `ksma_ta_budget_start(&budget, VBUF_BYTES, KSMA_TA_SLACK_BYTES)` at the start of pass 5, and `ksma_ta_budget_take` before each mesh. A mesh that would not fit in the chip's vertex memory (`VBUF_BYTES`, 2560 KB) is left out for that frame instead of overflowing it. |
+| Vertex memory guard | Reserve `HACC_BLOOM_ENTRIES` before budgeting geometry. |
 
 ## Preparing the next frame while the chip draws
 
 The dome stucco, the dome metalwork and the near vaporator have 16,223 vertices between them. Transforming and lighting them is the most expensive work the SH-4 does, so the demo does it while the chip is busy drawing:
 
-1. Finish pass 5 with `sh4der_pvrx_scene_finish()`. The chip starts drawing.
+1. Finish the scene with `sh4der_pvrx_scene_finish()`. The chip starts drawing.
 2. At once, call `prepare_hero_frame(&next_full)` with the camera of the **next** frame. It transforms and lights the three meshes into buffers in RAM (about 507 KB, aligned to 32 bytes), using `SHZ_PREFETCH` and `shz_dcache_alloc_line` to keep the memory traffic low.
 3. Call `sh4der_pvrx_wait_idle()` to wait for the chip.
 4. In the next frame, copy the ready vertices to the chip with `shz_sq_memcpy32_1`, 32 bytes at a time.
@@ -181,7 +161,7 @@ How much time this hides behind the chip's drawing is recorded on the [Benchmark
 
 ## Pitfalls
 
-1. **Keep the blur samples symmetric.** Sample at `-du` and `+du` around the same range (`0 .. umax`), as `hacc_bloom_wide_blur1` to `_blur3` do. If you shrink `umax` by half a texel on one side, each blur shifts the picture a little, and after three blurs the glow sits diagonally off the suns.
+1. Keep depths 36 through 41 clear of other translucent layers.
 2. **Read the end-of-strip flag as an integer.** In a baked mesh record the flag is bit 0 of word 3 (`KSMA_MESHR_EOL_BIT` is the mask `1u`, not a shift count). Read the word as `uint32_t`, mask it, then shift it into place: `(p[3] & KSMA_MESHR_EOL_BIT) << KSMA_MESHR_EOL_SHIFT`. Reading it as a `float`, or shifting right, loses the flag and joins separate objects with stray triangles.
 3. **Simplify thin detached parts one piece at a time.** The converter reduces the triangle count of each mesh. For the spinner blades it does this for each connected piece separately and keeps the open edges (`decimate_part_per_component`, `preserve_border=True`). Simplifying them as one mesh collapses whole blades.
 4. **Watch the full-screen see-through layers.** Every layer that covers the whole screen costs drawing time. Keep the film grain at `neutral = 0`, which draws one full-screen layer instead of two (about `3.5 ms` of chip time saved), and keep the mist at 7 slices or fewer across both banks at `640 x 480`.

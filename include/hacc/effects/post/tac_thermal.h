@@ -13,7 +13,7 @@
  *       palette bank 3. World geometry selects bank 2; warm actors, wildlife, fire, and
  *       mines select bank 3.
  *     - Night-vision mode: uploads a piecewise-linear 8x shadow-boost phosphor-green ramp
- *       into palette bank 2, intended to pair with retained bloom halos on bright sources.
+ *       into palette bank 2, intended to pair with screen bloom on bright sources.
  *     - Grain/scanline overlay: one 64x64 ARGB4444 tile carrying pseudo-random phosphor
  *       grain and 4 px horizontal scanlines drawn across the viewport in the TR list.
  *

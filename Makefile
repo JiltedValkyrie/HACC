@@ -30,8 +30,9 @@ CFLAGS  = -O2 -Wall -Wextra -Iinclude \
           -I$(SH4ZAM_DIR)/include \
           -I$(KOSMATHS_DIR)/include
 
+SHZ_LIB ?= $(SH4ZAM_DIR)/build/libsh4zam.a
 LIBS    = $(SH4DER_PVR_DIR)/build/libsh4der_core.a \
-          $(SH4ZAM_DIR)/build/libsh4zam.a
+          $(SHZ_LIB)
 
 HACC_HDRS    = $(wildcard include/hacc/*.h include/hacc/*/*.h include/hacc/*/*/*.h)
 DEMO_ELF     = $(OUT_DIR)/hacc_demo_60fps.elf
@@ -88,7 +89,7 @@ deps:
 	sh tools/fetch_deps.sh "$(DEPS_DIR)"
 
 check-deps:
-	@test -f "$(SH4DER_PVR_DIR)/build/libsh4der_core.a" -a -f "$(SH4ZAM_DIR)/build/libsh4zam.a" || { \
+	@test -f "$(SH4DER_PVR_DIR)/build/libsh4der_core.a" -a -f "$(SHZ_LIB)" || { \
 		echo "Missing Dreamcast demo dependencies ($(SH4DER_PVR_DIR))."; \
 		echo "Run 'make deps' (with KallistiOS environ.sh sourced) or pass SH4DER_PVR_DIR=/path/to/sh4der-pvr."; \
 		exit 1; \
@@ -149,12 +150,14 @@ $(TATOOINE_HDR): tools/bake_tatooine.py | $(OUT_DIR)
 	$(PYTHON) tools/bake_tatooine.py --asset-dir third_party/assets/3d/tatooine --out $@
 
 $(TATOOINE_ELF): examples/tatooine_bloom_640/main.c $(TATOOINE_HDR) $(HACC_HDRS) | $(OUT_DIR) check-deps
-	kos-cc $(CFLAGS) -I$(OUT_DIR) examples/tatooine_bloom_640/main.c $(LIBS) -o $@
+	kos-cc $(CFLAGS) -I$(OUT_DIR) examples/tatooine_bloom_640/main.c \
+		$(SH4DER_PVR_DIR)/src/sh4der_pvrx.c $(LIBS) -o $@
 
 $(TATOOINE_SHOT_ELF): examples/tatooine_bloom_640/main.c $(TATOOINE_HDR) $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) -I$(OUT_DIR) -I$(NETLOAD_DIR) \
 		'-DHACC_TATOOINE_SHOT_PREFIX="$(TATOOINE_SHOT_PREFIX)"' \
-		examples/tatooine_bloom_640/main.c $(NETLOAD_DIR)/sh4der_netload.c $(LIBS) -o $@
+		examples/tatooine_bloom_640/main.c $(NETLOAD_DIR)/sh4der_netload.c \
+		$(SH4DER_PVR_DIR)/src/sh4der_pvrx.c $(LIBS) -o $@
 
 $(DEMO_SHOT_ELF): examples/shader_demo_60fps/main.c $(HACC_HDRS) | $(OUT_DIR) check-deps
 	kos-cc $(CFLAGS) -I$(NETLOAD_DIR) 		'-DHACC_NETSHOT_PREFIX="$(DEMO_SHOT_PREFIX)"' 		examples/shader_demo_60fps/main.c $(NETLOAD_DIR)/sh4der_netload.c $(LIBS) -o $@
@@ -373,14 +376,24 @@ test-ppv-host: tests/test_hacc_ppv.c $(HACC_HDRS) | $(OUT_DIR)
 
 test-host: test-ppv-host
 
-# Host test of the wide bloom: no pass samples past the picture in its texture, and the
-# edge feather's grid and colour mix.
-BLOOM_HOST_TEST = $(OUT_DIR)/test_hacc_bloom_wide
+# Check the framebuffer layout on both VRAM banks.
+BLOOM_HOST_TEST = $(OUT_DIR)/test_hacc_bloom
 
 .PHONY: test-bloom-host
 
-test-bloom-host: tests/test_hacc_bloom_wide.c $(HACC_HDRS) | $(OUT_DIR)
-	$(HOST_CC) $(CORRIDOR_HOST_FLAGS) tests/test_hacc_bloom_wide.c -o $(BLOOM_HOST_TEST)
+test-bloom-host: tests/test_hacc_bloom.c $(HACC_HDRS) | $(OUT_DIR)
+	$(HOST_CC) $(CORRIDOR_HOST_FLAGS) tests/test_hacc_bloom.c -o $(BLOOM_HOST_TEST)
 	$(BLOOM_HOST_TEST)
 
+	$(HOST_CC) $(CORRIDOR_HOST_FLAGS) tests/test_ps2_post_chain.c -o $(OUT_DIR)/test_post
+	$(OUT_DIR)/test_post
+	$(HOST_CC) $(CORRIDOR_HOST_FLAGS) tests/test_dof_depth.c -o $(OUT_DIR)/test_dof
+	$(OUT_DIR)/test_dof
+
 test-host: test-bloom-host
+
+.PHONY: probe-bloom
+probe-bloom: probes/17_bloom/main.c $(HACC_HDRS) | $(OUT_DIR)
+	kos-cc $(CFLAGS) -I$(NETLOAD_DIR) -DHACC_BLOOM_PREFIX=\"$(SHOT_DIR)/hacc-bloom-\" \
+		$< $(NETLOAD_DIR)/sh4der_netload.c $(SH4DER_PVR_DIR)/src/sh4der_pvrx.c \
+		$(LIBS) -o $(OUT_DIR)/bloom.elf

@@ -125,7 +125,7 @@ Probes 01 to 03 print their tests as `T1` to `T16`. The three results kept here 
 
 ## 5. Native `640 x 480` Twin Sun Late Evening Bloom (`examples/tatooine_bloom_640/main.c`)
 
-A desert scene with two suns, drawn at full `640 x 480` with a soft glow around the bright parts. The glow is built in five small passes (`Pass 0..4`); `Pass 5` draws the scene and adds the glow. The SH-4 lights the next frame's large meshes while the chip draws `Pass 5`.
+This benchmark covers a separate six-pass workload. A desert scene with two suns, drawn at full `640 x 480` with a soft glow around the bright parts. The glow is built in five small passes (`Pass 0..4`); `Pass 5` draws the scene and adds the glow. The SH-4 lights the next frame's large meshes while the chip draws `Pass 5`.
 
 Measured over `30` seconds on retail Dreamcast (`ta_errs = 0 0 0 0 0 0`, `opb_sw = 2708`, clean exit to `dcload-ip`):
 
@@ -139,7 +139,7 @@ Measured over `30` seconds on retail Dreamcast (`ta_errs = 0 0 0 0 0 0`, `opb_sw
 | **Total Discounted GPU (`6` passes)** | **`23.74 ms`** (`23,739 us`) |
 | **Live 30s Run (`900` frames)** | **`29.9 FPS`** (`30,018 ms` wall time, `3.6 / 16 MB` RAM, `7.6 / 8 MB` VRAM) |
 
-`HUD_GPU_DISCOUNT` is the GPU time the on-screen performance display itself costs. The demo measures it once and subtracts it, so "Discounted GPU" is the scene without the display. The glow passes use [`effects/post/bloom_wide.h`](../include/hacc/effects/post/bloom_wide.h).
+`HUD_GPU_DISCOUNT` is the GPU time the on-screen performance display itself costs. The demo measures it once and subtracts it, so "Discounted GPU" is the scene without the display. These six-pass measurements do not cover [screen bloom](bloom.md).
 
 Recommended setup parameters: [Twin Sun Late Evening Sand Planet Bloom](twin-sun-bloom-guide.md).
 

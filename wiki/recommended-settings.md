@@ -1,5 +1,7 @@
 # Recommended Settings
 
+For games, start with the [PVR effect budgets](effect-budgets.md) for 60 and 30 FPS.
+
 This page lists the settings to start from when you build a scene with HACC: how big to make each off-screen picture, how to order the work in a frame, and the hardware rules you must follow so the PowerVR2 graphics chip (the Holly chip, revision 2.42 in a retail Dreamcast) draws correctly. It is for a programmer who has HACC building (see [Setup](setup.md)) and is writing a first demo.
 
 Every timing quoted here is copied from [Benchmarks](benchmarks.md), which records what was measured on a retail console and with which demo. If you change a demo, measure again; do not rely on these figures for different content.
@@ -82,15 +84,15 @@ Each row is a rule the demos and probes follow. Two of them carry the reference 
 | Palette lookup tables | There are 4 banks of 256 entries (`HACC_LUT_BANK_COUNT` in `include/hacc/math/lut_pal.h`). A bank number above 3 wraps round | A fifth table overwrites the first |
 | Performance display in demos | Every demo in `examples/` draws `hacc_hud_t` (`include/hacc/ui/perf_hud.h`), stops its processor timer before the display is drawn, and subtracts the display's own chip cost with `hacc_hud_set_gpu_discount` | The numbers on screen would include the cost of showing them |
 
-## 5. Preset: twin-sun evening desert with wide bloom (`640 x 480`, 30 frames a second)
+## 5. Twin-sun desert at 640 × 480
 
-`examples/tatooine_bloom_640` draws a full-resolution desert scene with a wide glow around two suns. It measured `29.9` frames a second, with `23.74 ms` of chip time, `6.75 ms` of processor time to send the six passes, and `10.52 ms` of processor lighting work hidden behind the present pass ([Benchmarks](benchmarks.md), section 5).
+The demo samples the preceding screen. See [screen bloom](bloom.md) for constraints.
 
 These are the values the demo uses. The complete tables, the pass-by-pass breakdown and the pitfalls are in the [Twin Sun bloom guide](twin-sun-bloom-guide.md).
 
 | Stage | Setting |
 | --- | --- |
-| Wide bloom (`include/hacc/effects/post/bloom_wide.h`) | Bright areas extracted at `96 x 64` with threshold `0xffa49492u`. Three blur steps at `48 x 32`, `24 x 16` and `12 x 8`, each with centre weight `0x44444242u`, corner weight `0x2f2f2d2du` and taps `0.75` of a texel apart. Merged at `48 x 32` with weights `0x7264605au`, `0x947c7670u`, `0xb8948a82u`. Drawn over the scene at depth `40.0f` |
+| Screen bloom | Depths 36 to 41, tint `0xff503828u` |
 | Sun hotspots and discs | Two `sh4der_torch_boost_mesh_core` hotspots at depths `45.0f` and `46.0f`; sun discs whose edge runs from `0.94` to `1.03` of the disc radius, at depth `47.0f`; thin horizon streaks at depth `47.5f` |
 | Two lights on the main dome and the near vaporator | Sun direction `(0.34, 0.48, 0.81)` and an opposite fill from above `(-0.26, 0.84, -0.47)`, both worked out with `shz_vec3_dot2`. The lit vertices are built in RAM while the chip draws the present pass, then copied to the chip with `shz_sq_memcpy32_1` |
 | Two layers of haze (`sh4der_mist`) | A horizon bank (`4` slices, `z = 12.2`, opacity `0.38`) and a ground bank near the camera (`3` slices, `z = 2.2`, top at `y = 0.62`, opacity `0.40`), sharing one `64 x 64` `ARGB4444` noise texture (`8 KB`) |

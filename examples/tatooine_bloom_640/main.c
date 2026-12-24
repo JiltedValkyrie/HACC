@@ -2,7 +2,7 @@
  * HACC (Holly ACC2) - Native 640x480 Tatooine Movie-Scene Demo.
  * Combines SH4DER-PVR Dense Lit Meshes (sh4der_dense + ksma_meshr_lit_send_ta),
  * 512x512 PBR-baked Tatooine textures, SH4DER-PVR volumetric dust bank (sh4der_mist),
- * and a 3-octave 5-tap Gaussian HACC Bloom composite at native 640x480.
+ * and HACC screen bloom at native 640x480.
  *
  * File: examples/tatooine_bloom_640/main.c
  * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
@@ -15,7 +15,6 @@
 #include <sh4zam/shz_sh4zam.h>
 #include "sh4der_reset.h"
 #include "sh4der_pvrx.h"
-#include "sh4der_tilecut.h"
 #include "sh4der_sqsend.h"
 #include "sh4der_dense.h"
 #include "sh4der_mist.h"
@@ -33,41 +32,8 @@
 
 #define SCREEN_W         640u
 #define SCREEN_H         480u
-#define SCREEN_TW        20u
-#define SCREEN_TH        15u
-#define TILECUT_TRIES    48u
 #define VBUF_BYTES       (2560u * 1024u)
 #define OPB_OVERFLOW     3u
-
-#define HI_W             96u
-#define HI_H             64u
-#define HI_TW            128u
-#define HI_TH            64u
-#define HI_BYTES         (HI_TW * (HI_TH + HACC_PVR021_GUARD_ROWS) * 2u)
-
-#define MID_W            48u
-#define MID_H            32u
-#define MID_TW           64u
-#define MID_TH           32u
-#define MID_BYTES        (MID_TW * (MID_TH + HACC_PVR021_GUARD_ROWS) * 2u)
-
-#define LO_W             24u
-#define LO_H             16u
-#define LO_TW            32u
-#define LO_TH            32u
-#define LO_BYTES         (LO_TW * LO_TH * 2u)
-
-#define ULTRA_W          12u
-#define ULTRA_H          8u
-#define ULTRA_TW         32u
-#define ULTRA_TH         32u
-#define ULTRA_BYTES      (ULTRA_TW * ULTRA_TH * 2u)
-
-#define COMB_W           48u
-#define COMB_H           32u
-#define COMB_TW          64u
-#define COMB_TH          32u
-#define COMB_BYTES       (COMB_TW * (COMB_TH + HACC_PVR021_GUARD_ROWS) * 2u)
 
 #define PBR_TEX_SIDE     512u
 #define PBR_TEX_BYTES    (PBR_TEX_SIDE * PBR_TEX_SIDE * 2u)
@@ -100,9 +66,6 @@
 /* Side of one PowerVR tile in pixels. */
 #define TILE_PX          32u
 
-/* Render passes in a frame: five small bloom passes, then the screen. */
-#define PASS_COUNT       6u
-#define PASS_SCREEN      5u
 
 /* Words in one lit mesh record of a baked stream, and in one vertex sent to the chip. */
 #define LIT_RECORD_WORDS KSMA_MESHR_LIT_VTX_WORDS
@@ -161,7 +124,7 @@
 /* The capture build renders for this long, and refreshes its FPS figure on these frames. */
 #define CAPTURE_RUN_US   30000000ULL
 #define CAPTURE_FPS_MASK 7u
-#define CAPTURE_RAW_S    0.4f
+#define CAPTURE_SETTLE   8u
 #define CAPTURE_BLOOM_S  0.8f
 
 /* The interactive build refreshes its FPS figure every this many frames (a power of two). */
@@ -199,19 +162,20 @@ typedef struct frame_times {
 static const float sun_dir_world[3] = { 0.34f, 0.48f, 0.81f };
 static const float fill_dir_world[3] = { -0.26f, 0.84f, -0.47f };
 
-static sh4der_tilecut_t cut;
-static hacc_bloom_wide_t fx_bloom;
+static hacc_bloom_t fx_bloom;
+static char bloom_cost[64] = "Bloom calibration";
+static const hacc_bloom_rect_t sun_bounds = {
+    .x0 = 224u,
+    .y0 = 64u,
+    .x1 = 512u,
+    .y1 = 320u,
+};
 static hacc_hud_t perf_hud;
 static sh4der_lens_grain_t film_grain;
 static ksma_mesh_view_t scene_view;
 static sh4der_mist_t dust_bank;
 static sh4der_mist_t near_haze_bank;
 
-static pvr_ptr_t rtt_hi;
-static pvr_ptr_t rtt_mid;
-static pvr_ptr_t rtt_lo;
-static pvr_ptr_t rtt_ultra;
-static pvr_ptr_t rtt_comb;
 static pvr_ptr_t vram_dome;
 static pvr_ptr_t vram_prop;
 static pvr_ptr_t vram_sand;
@@ -221,7 +185,6 @@ static pvr_poly_hdr_t hdr_sky;
 static pvr_poly_hdr_t hdr_sun_op;
 static pvr_poly_hdr_t hdr_sun_soft;
 static pvr_poly_hdr_t hdr_ridge;
-static pvr_poly_hdr_t hdr_occ_lit;
 static pvr_poly_hdr_t hdr_dome_lit;
 static pvr_poly_hdr_t hdr_prop_lit;
 static pvr_poly_hdr_t hdr_sand;
@@ -360,9 +323,6 @@ static void compile_scene_headers(void) {
 
     pvr_poly_compile(&hdr_sun_op, &cxt);
 
-    /* Un-textured dark occluder header for Pass 0 bloom silhouette masking. */
-    sh4der_dense_lit_header(&hdr_occ_lit, &cxt, 0.05f, 0.03f, 0.02f);
-
     pvr_poly_cxt_col(&cxt, PVR_LIST_OP_POLY);
     cxt.gen.culling = PVR_CULLING_NONE;
     cxt.gen.fog_type = PVR_FOG_TABLE;
@@ -413,12 +373,12 @@ static void compile_scene_headers(void) {
     sh4der_torch_headers(hdr_torch);
 }
 
-/* Draw the sky as three bands. The bloom source uses darker colours so only the suns glow. */
-static void draw_sky_gradient(const scenepass_cfg_t *cfg, bool for_bloom_src) {
-    const uint32_t c_top  = for_bloom_src ? 0xff241418u : 0xffd2849au;
-    const uint32_t c_mid  = for_bloom_src ? 0xff52343cu : 0xfff0bcc8u;
-    const uint32_t c_glow = for_bloom_src ? 0xffa88682u : 0xfffeece8u;
-    const uint32_t c_bot  = for_bloom_src ? 0xff000000u : 0xff1e100cu;
+/* Draw the sky as three bands. */
+static void draw_sky_gradient(const scenepass_cfg_t *cfg) {
+    const uint32_t c_top  = 0xffd2849au;
+    const uint32_t c_mid  = 0xfff0bcc8u;
+    const uint32_t c_glow = 0xfffeece8u;
+    const uint32_t c_bot  = 0xff1e100cu;
     const float y1 = (195.0f + cfg->pitch_px) * cfg->scale_y;
     const float y2 = (HORIZON_Y_640 + cfg->pitch_px) * cfg->scale_y;
     uint32_t sq = sh4der_sqsend_begin();
@@ -478,19 +438,6 @@ static void draw_sun_disc(const scenepass_cfg_t *cfg,
                                cx + rx1 * sc1.cos, cy + ry1 * sc1.sin, z, 0.0f, 0.0f, col_outer);
     }
     sh4der_sqsend_end(sq);
-}
-
-static void draw_sun_soft(const scenepass_cfg_t *cfg,
-                          const pvr_poly_hdr_t *hdr,
-                          float cx_640,
-                          float cy_640,
-                          float r_640,
-                          float z,
-                          uint32_t col_center,
-                          uint32_t col_inner,
-                          uint32_t col_outer) {
-    draw_sun_disc(cfg, hdr, cx_640, cy_640, r_640, 0.85f, 1.16f, z,
-                  col_center, col_inner, col_outer);
 }
 
 static void draw_glow_oval(const scenepass_cfg_t *cfg,
@@ -903,28 +850,13 @@ static void draw_mist_bank(const scenepass_cfg_t *cfg,
     sh4der_sqsend_end(sq);
 }
 
-static void emit_tatooine_bloom_src(const scenepass_cfg_t *cfg) {
-    uint32_t sq;
-
-    setup_view(cfg);
-    draw_sky_gradient(cfg, true);
-    draw_horizon_ridge(cfg);
-
-    sq = sh4der_sqsend_begin();
-    draw_dense_lit_instance(cfg, NULL, &sq, &hdr_occ_lit,
-                            dome_stucco_stream, DOME_STUCCO_SEND_COUNT, DOME_STUCCO_FAST_BYTES,
-                            HERO_DOME_X, HERO_DOME_Y, HERO_DOME_Z, HERO_DOME_SCALE, HERO_DOME_YAW,
-                            0.0f, 1.0f);
-    sh4der_sqsend_end(sq);
-}
-
 static void emit_tatooine_scene(const scenepass_cfg_t *cfg,
                                 ksma_ta_budget_t *budget,
                                 float time_s) {
     uint32_t sq;
 
     setup_view(cfg);
-    draw_sky_gradient(cfg, false);
+    draw_sky_gradient(cfg);
     draw_horizon_ridge(cfg);
     draw_desert_sand(cfg);
 
@@ -1006,7 +938,6 @@ static void draw_lower_sun_wisps(const scenepass_cfg_t *cfg, float time_s, float
 }
 
 static void make_frame_cfgs(float time_s,
-                            scenepass_cfg_t *hi_cfg,
                             scenepass_cfg_t *full_cfg) {
     float cam_x = 0.0f;
     float cam_y = CAM_Y;
@@ -1014,17 +945,6 @@ static void make_frame_cfgs(float time_s,
     float pitch_px = 0.0f;
 
     compute_handheld_shake(time_s, &cam_x, &cam_y, &yaw_px, &pitch_px);
-    hi_cfg->w = (float)HI_W;
-    hi_cfg->h = (float)HI_H;
-    hi_cfg->scale_x = (float)HI_W / (float)SCREEN_W;
-    hi_cfg->scale_y = (float)HI_H / (float)SCREEN_H;
-    hi_cfg->cx = (float)HI_W * 0.5f - yaw_px * hi_cfg->scale_x;
-    hi_cfg->cy = (HORIZON_Y_640 + pitch_px) * hi_cfg->scale_y;
-    hi_cfg->cam_x = cam_x;
-    hi_cfg->cam_y = cam_y;
-    hi_cfg->yaw_px = yaw_px;
-    hi_cfg->pitch_px = pitch_px;
-
     full_cfg->w = (float)SCREEN_W;
     full_cfg->h = (float)SCREEN_H;
     full_cfg->scale_x = 1.0f;
@@ -1035,125 +955,6 @@ static void make_frame_cfgs(float time_s,
     full_cfg->cam_y = cam_y;
     full_cfg->yaw_px = yaw_px;
     full_cfg->pitch_px = pitch_px;
-}
-
-/*
- * Set when a render-to-texture pass did not end cleanly. Nothing more is rendered and the
- * program goes to its shutdown.
- */
-static bool rtt_fatal;
-
-/*
- * End a render-to-texture pass. If the chip did not finish it, or the tile tables were not
- * put back, say so the first time, naming the pass, and set rtt_fatal.
- */
-static void end_rtt_pass(hacc_rtt_pass_t *pass,
-                         const char *name,
-                         uint32_t *cpu_us,
-                         uint32_t *gpu_us) {
-    const char *why = "tile table";
-
-    if (hacc_rtt_end(&cut, pass, cpu_us, gpu_us)) {
-        return;
-    }
-    if (pass->fault == HACC_RTT_FAULT_WAIT) {
-        why = "chip wait";
-    }
-    if (!rtt_fatal) {
-        printf("tatooine_640: pass %s FAILED (%s), shutting down\n", name, why);
-    }
-    rtt_fatal = true;
-}
-
-/* Render-to-texture passes skipped so far because the tile area could not be cut. */
-static uint32_t rtt_refused;
-
-/* Count a pass that hacc_rtt_begin refused, and say so the first time it happens. */
-static void note_rtt_refused(void) {
-    if (rtt_refused == 0u) {
-        printf("hacc_tatooine_640: tile cut refused, render-to-texture pass skipped\n");
-    }
-    rtt_refused++;
-}
-
-/*
- * Render the five small bloom passes: source and extract, three blurs, then the merge. If
- * the tile area cannot be cut for a pass, that pass and the ones after it are skipped and
- * their times stay as the caller set them.
- */
-static void render_bloom_passes(const scenepass_cfg_t *hi_cfg,
-                                uint32_t *cpu_us,
-                                uint32_t *gpu_us) {
-    hacc_rtt_pass_t pass;
-
-    /* Pass 0 (96x64): the dark scene, the saddle flare and both suns, then the extract. */
-    if (!hacc_rtt_begin(&cut, &pass, rtt_hi, HI_W, HI_H, HI_TW,
-                        HI_TW / TILE_PX, HI_TH / TILE_PX)) {
-        note_rtt_refused();
-        return;
-    }
-    pvr_list_begin(PVR_LIST_OP_POLY);
-    emit_tatooine_bloom_src(hi_cfg);
-    pvr_list_finish();
-    pvr_list_begin(PVR_LIST_TR_POLY);
-    draw_glow_oval(hi_cfg, &hdr_sun_soft, 365.0f, 330.0f, 150.0f, 52.0f, 0.002f,
-                   0xfff8e0d4u, 0x00ffc8b4u);
-    draw_sun_soft(hi_cfg, &hdr_sun_soft, SUN_A_X, SUN_A_Y, 42.0f, 0.002f,
-                  0xffffffffu, 0xfffff2e4u, 0x00ffd8c8u);
-    draw_sun_soft(hi_cfg, &hdr_sun_soft, SUN_B_X, SUN_B_Y, 31.0f, 0.002f,
-                  0xffffece0u, 0xffffd6c4u, 0x00f8bca8u);
-    hacc_bloom_wide_extract(&fx_bloom, (float)HI_W, (float)HI_H, 10.0f, 0xffa49492u, 0u);
-    pvr_list_finish();
-    end_rtt_pass(&pass, "glow source", &cpu_us[0], &gpu_us[0]);
-    if (rtt_fatal) {
-        return;
-    }
-
-    /* Pass 1 (48x32): first blur, five taps, at half the size. */
-    if (!hacc_rtt_begin(&cut, &pass, rtt_mid, MID_W, MID_H, MID_TW,
-                        MID_TW / TILE_PX, MID_TH / TILE_PX)) {
-        note_rtt_refused();
-        return;
-    }
-    hacc_bloom_wide_blur1(&fx_bloom, (float)MID_W, (float)MID_H, 0x44444242u, 0x2f2f2d2du);
-    end_rtt_pass(&pass, "blur 1", &cpu_us[1], &gpu_us[1]);
-    if (rtt_fatal) {
-        return;
-    }
-
-    /* Pass 2 (24x16): second blur, five taps, at half the size again. */
-    if (!hacc_rtt_begin(&cut, &pass, rtt_lo, LO_W, LO_H, LO_TW,
-                        LO_TW / TILE_PX, LO_TH / TILE_PX)) {
-        note_rtt_refused();
-        return;
-    }
-    hacc_bloom_wide_blur2(&fx_bloom, (float)LO_W, (float)LO_H, 0x44444242u, 0x2f2f2d2du);
-    end_rtt_pass(&pass, "blur 2", &cpu_us[2], &gpu_us[2]);
-    if (rtt_fatal) {
-        return;
-    }
-
-    /* Pass 3 (12x8): third and widest blur, five taps. */
-    if (!hacc_rtt_begin(&cut, &pass, rtt_ultra, ULTRA_W, ULTRA_H, ULTRA_TW,
-                        ULTRA_TW / TILE_PX, ULTRA_TH / TILE_PX)) {
-        note_rtt_refused();
-        return;
-    }
-    hacc_bloom_wide_blur3(&fx_bloom, (float)ULTRA_W, (float)ULTRA_H, 0x44444242u, 0x2f2f2d2du);
-    end_rtt_pass(&pass, "blur 3", &cpu_us[3], &gpu_us[3]);
-    if (rtt_fatal) {
-        return;
-    }
-
-    /* Pass 4 (48x32): merge the three blurs into one texture. */
-    if (!hacc_rtt_begin(&cut, &pass, rtt_comb, COMB_W, COMB_H, COMB_TW,
-                        COMB_TW / TILE_PX, COMB_TH / TILE_PX)) {
-        note_rtt_refused();
-        return;
-    }
-    hacc_bloom_wide_combine(&fx_bloom, (float)COMB_W, (float)COMB_H,
-                            0x7264605au, 0x947c7670u, 0xb8948a82u);
-    end_rtt_pass(&pass, "merge", &cpu_us[4], &gpu_us[4]);
 }
 
 /* Draw the translucent layers of the screen pass, back to front. The HUD is not in here. */
@@ -1168,76 +969,39 @@ static void draw_screen_translucent(bool use_bloom,
     draw_mist_bank(full_cfg, &near_haze_bank, time_s, 0.95f, 0.74f, 0.66f);
     draw_blowing_sand(full_cfg, time_s);
     if (use_bloom) {
-        hacc_bloom_wide_composite(&fx_bloom, (float)SCREEN_W, (float)SCREEN_H, 40.0f,
-                                  0xffffede6u, 0xffffdfd6u);
-        draw_torch_hotspots(full_cfg);
-        draw_sun_disc(full_cfg, &hdr_sun_soft, SUN_A_X, SUN_A_Y, 43.0f, 0.94f, 1.03f, 47.0f,
-                      0xffffffffu, 0xfffffce8u, 0x00ffead0u);
-        draw_sun_disc(full_cfg, &hdr_sun_soft, SUN_B_X, SUN_B_Y, 32.0f, 0.94f, 1.03f, 47.0f,
-                      0xfffff4e2u, 0xffffe4c8u, 0x00ffcab4u);
-        draw_lower_sun_wisps(full_cfg, time_s, 47.5f);
-        sh4der_lens_grain_draw(&film_grain, frame_idx, 0.0f, 0.0f,
-                               (float)SCREEN_W, (float)SCREEN_H, 100.0f, 0.08f, 0);
-    } else {
-        draw_sun_disc(full_cfg, &hdr_sun_soft, SUN_A_X, SUN_A_Y, 43.0f, 0.94f, 1.03f, 0.002f,
-                      0xffffffffu, 0xfffffce8u, 0x00ffead0u);
-        draw_sun_disc(full_cfg, &hdr_sun_soft, SUN_B_X, SUN_B_Y, 32.0f, 0.94f, 1.03f, 0.002f,
-                      0xfffff4e2u, 0xffffe4c8u, 0x00ffcab4u);
-        draw_lower_sun_wisps(full_cfg, time_s, 0.003f);
+        hacc_bloom_draw(&fx_bloom, 36.0f, 0xff503828u);
     }
+    draw_torch_hotspots(full_cfg);
+    draw_sun_disc(full_cfg, &hdr_sun_soft, SUN_A_X, SUN_A_Y, 43.0f, 0.94f, 1.03f, 47.0f,
+                  0xffffffffu, 0xfffffce8u, 0x00ffead0u);
+    draw_sun_disc(full_cfg, &hdr_sun_soft, SUN_B_X, SUN_B_Y, 32.0f, 0.94f, 1.03f, 47.0f,
+                  0xfffff4e2u, 0xffffe4c8u, 0x00ffcab4u);
+    draw_lower_sun_wisps(full_cfg, time_s, 47.5f);
+    sh4der_lens_grain_draw(&film_grain, frame_idx, 0.0f, 0.0f,
+                           (float)SCREEN_W, (float)SCREEN_H, 100.0f, 0.08f, 0);
 }
 
-static uint32_t sum_passes(const uint32_t *us) {
-    uint32_t total = 0u;
-    uint32_t k;
-
-    for (k = 0u; k < PASS_COUNT; k++) {
-        total += us[k];
-    }
-    return total;
-}
-
-/*
- * Render one frame: the bloom passes when use_bloom is set, then the screen.
- * next_full_cfg, when not null, is the camera of the following frame; its hero meshes are
- * transformed and lit while the chip draws this one.
- * Each output pointer may be null. gpu_total_us and cpu_total_us are sums over all passes,
- * sh4_ovr_us_out is the time spent on the next frame's hero meshes, and g_passes_out takes
- * the GPU time of each of the PASS_COUNT passes.
- */
 static void render_tatooine_frame(bool use_bloom,
                                   bool show_hud,
                                   uint32_t frame_idx,
                                   float time_s,
-                                  const scenepass_cfg_t *hi_cfg,
                                   const scenepass_cfg_t *full_cfg,
                                   const scenepass_cfg_t *next_full_cfg,
                                   uint32_t *gpu_total_us,
                                   uint32_t *cpu_total_us,
-                                  uint32_t *sh4_ovr_us_out,
-                                  uint32_t *g_passes_out) {
+                                  uint32_t *sh4_ovr_us_out) {
     ksma_ta_budget_t budget;
     pvr_stats_t st;
-    uint32_t cpu_us[PASS_COUNT] = { 0u, 0u, 0u, 0u, 0u, 0u };
-    uint32_t gpu_us[PASS_COUNT] = { 0u, 0u, 0u, 0u, 0u, 0u };
+    uint32_t cpu_us;
+    uint32_t gpu_us = 0u;
     uint32_t ovr_us = 0u;
-    uint32_t k;
     uint64_t t0;
     uint64_t t1;
 
-    if (rtt_fatal) {
-        return;
-    }
-    if (use_bloom) {
-        render_bloom_passes(hi_cfg, cpu_us, gpu_us);
-    }
-    if (rtt_fatal) {
-        return;
-    }
-
     t0 = timer_us_gettime64();
     sh4der_pvrx_scene_begin();
-    ksma_ta_budget_start(&budget, VBUF_BYTES, KSMA_TA_SLACK_BYTES);
+    const unsigned reserve = use_bloom ? HACC_BLOOM_ENTRIES * 32u : 0u;
+    ksma_ta_budget_start(&budget, VBUF_BYTES - reserve, KSMA_TA_SLACK_BYTES);
 
     pvr_list_begin(PVR_LIST_OP_POLY);
     emit_tatooine_scene(full_cfg, &budget, time_s);
@@ -1246,10 +1010,14 @@ static void render_tatooine_frame(bool use_bloom,
     pvr_list_begin(PVR_LIST_TR_POLY);
     draw_screen_translucent(use_bloom, frame_idx, time_s, full_cfg);
     t1 = timer_us_gettime64();
-    cpu_us[PASS_SCREEN] = (uint32_t)(t1 - t0);
+    cpu_us = (uint32_t)(t1 - t0);
     /* The HUD is drawn after the clock is read, so its cost is not counted as scene time. */
     if (show_hud) {
         hacc_hud_draw(&perf_hud, HUD_Z);
+        hacc_hud_draw_text(&perf_hud, 9, 63, HUD_Z + 2, 0xff24182au, bloom_cost);
+        hacc_hud_draw_text(&perf_hud, 8, 62, HUD_Z + 3, 0xffffffffu, bloom_cost);
+        hacc_hud_draw_text(&perf_hud, 8, 80, HUD_Z + 3, 0xff24182au,
+                           use_bloom ? "Bloom ON" : "Bloom OFF");
     }
     pvr_list_finish();
     sh4der_pvrx_scene_finish();
@@ -1264,55 +1032,27 @@ static void render_tatooine_frame(bool use_bloom,
 
     sh4der_pvrx_wait_idle();
     if (pvr_get_stats(&st) == 0) {
-        gpu_us[PASS_SCREEN] = (uint32_t)(st.rnd_last_time / 1000u);
+        gpu_us = (uint32_t)(st.rnd_last_time / 1000u);
     }
 
     if (gpu_total_us) {
-        *gpu_total_us = sum_passes(gpu_us);
+        *gpu_total_us = gpu_us;
     }
     if (cpu_total_us) {
-        *cpu_total_us = sum_passes(cpu_us);
+        *cpu_total_us = cpu_us;
     }
     if (sh4_ovr_us_out) {
         *sh4_ovr_us_out = ovr_us;
     }
-    if (g_passes_out) {
-        for (k = 0u; k < PASS_COUNT; k++) {
-            g_passes_out[k] = gpu_us[k];
-        }
-    }
-}
-
-/*
- * Find the tile tables the render-to-texture passes cut down, by rendering empty scenes.
- * Returns true when both tables were found.
- */
-static bool init_tilecut_table(sh4der_tilecut_t *tc, uint32_t tw, uint32_t th) {
-    uint32_t i;
-
-    sh4der_tilecut_init(tc, tw, th);
-    for (i = 0u; i < TILECUT_TRIES && tc->n < SH4DER_TILECUT_TABLES; i++) {
-        sh4der_pvrx_scene_begin();
-        sh4der_pvrx_scene_finish();
-        sh4der_pvrx_wait_idle();
-        sh4der_tilecut_find(tc);
-    }
-    return tc->n >= SH4DER_TILECUT_TABLES;
 }
 
 /* Allocate every texture in video memory and start the HUD. Returns false if any fails. */
 static bool alloc_video_memory(void) {
-    rtt_hi = pvr_mem_malloc(HI_BYTES);
-    rtt_mid = pvr_mem_malloc(MID_BYTES);
-    rtt_lo = pvr_mem_malloc(LO_BYTES);
-    rtt_ultra = pvr_mem_malloc(ULTRA_BYTES);
-    rtt_comb = pvr_mem_malloc(COMB_BYTES);
     vram_dome = pvr_mem_malloc(PBR_TEX_BYTES);
     vram_prop = pvr_mem_malloc(PBR_TEX_BYTES);
     vram_sand = pvr_mem_malloc(SAND_TEX_BYTES);
     vram_mist = pvr_mem_malloc(MIST_TEX_BYTES);
-    if (!rtt_hi || !rtt_mid || !rtt_lo || !rtt_ultra || !rtt_comb ||
-        !vram_dome || !vram_prop || !vram_sand || !vram_mist || !hacc_hud_init(&perf_hud)) {
+    if (!vram_dome || !vram_prop || !vram_sand || !vram_mist || !hacc_hud_init(&perf_hud)) {
         return false;
     }
     return true;
@@ -1332,21 +1072,6 @@ static void free_video_memory(void) {
     if (vram_dome) {
         pvr_mem_free(vram_dome);
     }
-    if (rtt_comb) {
-        pvr_mem_free(rtt_comb);
-    }
-    if (rtt_ultra) {
-        pvr_mem_free(rtt_ultra);
-    }
-    if (rtt_lo) {
-        pvr_mem_free(rtt_lo);
-    }
-    if (rtt_mid) {
-        pvr_mem_free(rtt_mid);
-    }
-    if (rtt_hi) {
-        pvr_mem_free(rtt_hi);
-    }
 }
 
 /* Upload the textures and set up the mist, film grain, fog, bloom and polygon headers. */
@@ -1365,40 +1090,45 @@ static void load_scene_resources(void) {
     pvr_fog_table_color(1.0f, 0.98f, 0.84f, 0.84f);
     pvr_fog_table_linear(10.5f, 58.0f);
 
-    hacc_bloom_wide_init(&fx_bloom,
-                         rtt_hi,    (int)HI_W,    (int)HI_H,    (int)HI_TW,    (int)HI_TH,
-                         rtt_mid,   (int)MID_W,   (int)MID_H,   (int)MID_TW,   (int)MID_TH,
-                         rtt_lo,    (int)LO_W,    (int)LO_H,    (int)LO_TW,    (int)LO_TH,
-                         rtt_ultra, (int)ULTRA_W, (int)ULTRA_H, (int)ULTRA_TW, (int)ULTRA_TH,
-                         rtt_comb,  (int)COMB_W,  (int)COMB_H,  (int)COMB_TW,  (int)COMB_TH);
     compile_scene_headers();
 }
 
-/*
- * Render three frames at start-up to measure the scene: without bloom, with bloom, and with
- * bloom and the HUD. The difference between the last two is the HUD's own GPU time, which
- * the HUD then takes off the figure it shows. Fills times with the measured figures.
- */
+/* Average matching views at startup. Exclude the first frame after a toggle. */
+#define CAL_SAMPLES 8u
+static uint32_t measure_gpu(const scenepass_cfg_t *cfg, bool enabled, bool hud,
+                            uint32_t *cpu, uint32_t *overlap) {
+    uint32_t total = 0;
+    for (unsigned i = 0; i <= CAL_SAMPLES; ++i) {
+        uint32_t gpu = 0;
+        render_tatooine_frame(enabled, hud, 0, CAL_TIME_S, cfg, cfg, &gpu, cpu, overlap);
+        if (i) {
+            total += gpu;
+        }
+    }
+    return total / CAL_SAMPLES;
+}
+
 static void calibrate(frame_times_t *times) {
-    scenepass_cfg_t hi_cfg;
     scenepass_cfg_t full_cfg;
-    uint32_t g_us = 0u;
     uint32_t c_us = 0u;
     uint32_t ovr_us = 0u;
-    uint32_t g_hud_us = 0u;
     uint32_t hud_disc_us = 0u;
-    uint32_t g_passes[PASS_COUNT] = { 0u, 0u, 0u, 0u, 0u, 0u };
     uint32_t fps_tenths;
 
-    make_frame_cfgs(CAL_TIME_S, &hi_cfg, &full_cfg);
+    make_frame_cfgs(CAL_TIME_S, &full_cfg);
     prepare_hero_frame(&full_cfg);
-    render_tatooine_frame(false, false, 0u, CAL_TIME_S, &hi_cfg, &full_cfg, NULL,
-                          &g_us, &c_us, NULL, NULL);
-    printf("CAL RAW_640: CPU=%luus GPU=%luus\n", (unsigned long)c_us, (unsigned long)g_us);
-    render_tatooine_frame(true, false, 1u, CAL_TIME_S, &hi_cfg, &full_cfg, &full_cfg,
-                          &g_us, &c_us, &ovr_us, g_passes);
-    render_tatooine_frame(true, true, 2u, CAL_TIME_S, &hi_cfg, &full_cfg, NULL,
-                          &g_hud_us, &c_us, NULL, NULL);
+    const uint32_t off = measure_gpu(&full_cfg, false, false, &c_us, &ovr_us);
+    const uint32_t g_us = measure_gpu(&full_cfg, true, false, &c_us, &ovr_us);
+    char *p = hacc_hud_put_str(bloom_cost, "GPU OFF ");
+    p = hacc_hud_put_ms_1d(p, off);
+    p = hacc_hud_put_str(p, " ON ");
+    p = hacc_hud_put_ms_1d(p, g_us);
+    p = hacc_hud_put_str(p, " ADD ");
+    p = hacc_hud_put_ms_1d(p, g_us > off ? g_us - off : 0u);
+    p = hacc_hud_put_str(p, "ms");
+    *p = 0;
+    printf("%s\n", bloom_cost);
+    const uint32_t g_hud_us = measure_gpu(&full_cfg, true, true, &c_us, &ovr_us);
     if (g_hud_us > g_us) {
         hud_disc_us = g_hud_us - g_us;
     }
@@ -1409,11 +1139,8 @@ static void calibrate(frame_times_t *times) {
         fps_tenths = FPS_TENTHS_60;
     }
     printf("CAL BLOOM_640: CPU=%luus SH4_OVR=%luus GPU=%luus"
-           "(p0=%lu,p1=%lu,p2=%lu,p3=%lu,p4=%lu,p5=%lu) HUD_GPU_DISCOUNT=%luus\n",
+           " HUD_GPU_DISCOUNT=%luus\n",
            (unsigned long)c_us, (unsigned long)ovr_us, (unsigned long)g_us,
-           (unsigned long)g_passes[0], (unsigned long)g_passes[1],
-           (unsigned long)g_passes[2], (unsigned long)g_passes[3],
-           (unsigned long)g_passes[4], (unsigned long)g_passes[5],
            (unsigned long)hud_disc_us);
 
     times->cpu_us = c_us;
@@ -1437,14 +1164,25 @@ static uint32_t read_buttons(void) {
 }
 
 #ifdef HACC_TATOOINE_SHOT_PREFIX
-/*
- * Capture build: save a screenshot without bloom, run the bloom scene for CAPTURE_RUN_US or
- * until START is pressed, save a second screenshot and print the frame rate.
- */
+/* Keep the camera, particles, grain and lighting fixed in both pictures. */
+static bool capture_pair(const scenepass_cfg_t *cfg) {
+    for (unsigned i = 0; i < CAPTURE_SETTLE; ++i) {
+        render_tatooine_frame(false, false, 0u, CAPTURE_BLOOM_S, cfg, NULL, NULL, NULL, NULL);
+    }
+    /* The screenshot reads scanout. Allow the completed image to flip first. */
+    thd_sleep(40);
+    if (sh4der_netshot("raw") < 0) {
+        return false;
+    }
+    for (unsigned i = 0; i < CAPTURE_SETTLE; ++i) {
+        render_tatooine_frame(true, false, 0u, CAPTURE_BLOOM_S, cfg, NULL, NULL, NULL, NULL);
+    }
+    thd_sleep(40);
+    return sh4der_netshot("bloom") >= 0;
+}
+
 static void run_capture(frame_times_t *times) {
-    scenepass_cfg_t hi_cfg;
     scenepass_cfg_t full_cfg;
-    scenepass_cfg_t next_hi;
     scenepass_cfg_t next_full;
     uint32_t frames = 0u;
     uint32_t fps10;
@@ -1453,18 +1191,12 @@ static void run_capture(frame_times_t *times) {
 
     hacc_hud_sample(&perf_hud, timer_us_gettime64(), times->cpu_us, times->gpu_us,
                     times->fps_tenths);
-    make_frame_cfgs(CAPTURE_RAW_S, &hi_cfg, &full_cfg);
+    make_frame_cfgs(CAPTURE_BLOOM_S, &full_cfg);
     prepare_hero_frame(&full_cfg);
-    render_tatooine_frame(false, true, 0u, CAPTURE_RAW_S, &hi_cfg, &full_cfg, NULL,
-                          &times->gpu_us, &times->cpu_us, NULL, NULL);
-    render_tatooine_frame(false, true, 1u, CAPTURE_RAW_S, &hi_cfg, &full_cfg, NULL,
-                          &times->gpu_us, &times->cpu_us, NULL, NULL);
-    if (!rtt_fatal) {
-        sh4der_netshot("raw");
+    if (!capture_pair(&full_cfg)) {
+        printf("tatooine_640: screenshot failed\n");
+        return;
     }
-
-    make_frame_cfgs(CAPTURE_BLOOM_S, &hi_cfg, &full_cfg);
-    prepare_hero_frame(&full_cfg);
     f_start = timer_us_gettime64();
     for (;;) {
         const uint64_t now = timer_us_gettime64();
@@ -1476,14 +1208,13 @@ static void run_capture(frame_times_t *times) {
             el_us = dt;
             break;
         }
-        if ((read_buttons() & CONT_START) != 0u || rtt_fatal) {
+        if ((read_buttons() & CONT_START) != 0u) {
             el_us = dt;
             break;
         }
-        make_frame_cfgs(nxt_t, &next_hi, &next_full);
-        render_tatooine_frame(true, true, frames, cur_t, &hi_cfg, &full_cfg, &next_full,
-                              &times->gpu_us, &times->cpu_us, &times->overlap_us, NULL);
-        hi_cfg = next_hi;
+        make_frame_cfgs(nxt_t, &next_full);
+        render_tatooine_frame(true, true, frames, cur_t, &full_cfg, &next_full,
+                              &times->gpu_us, &times->cpu_us, &times->overlap_us);
         full_cfg = next_full;
         frames++;
         if ((frames & CAPTURE_FPS_MASK) == CAPTURE_FPS_MASK) {
@@ -1497,9 +1228,7 @@ static void run_capture(frame_times_t *times) {
         hacc_hud_sample(&perf_hud, timer_us_gettime64(), times->cpu_us, times->gpu_us,
                         times->fps_tenths);
     }
-    if (!rtt_fatal) {
-        sh4der_netshot("bloom");
-    }
+
 
     if (el_us == 0ULL) {
         el_us = 1ULL;
@@ -1518,28 +1247,25 @@ static void run_capture(frame_times_t *times) {
 #else
 /*
  * Interactive build: render until START is pressed. A turns the bloom on and off, and B
- * shows and hides the HUD.
+ * shows and hides the HUD. X freezes or resumes the camera, particles and grain.
  */
 static void run_interactive(frame_times_t *times) {
-    scenepass_cfg_t hi_cfg;
     scenepass_cfg_t full_cfg;
-    scenepass_cfg_t next_hi;
     scenepass_cfg_t next_full;
     uint32_t prev_btn = 0u;
     bool use_bloom = true;
     bool show_hud = true;
+    bool frozen = false;
+    uint32_t scene_frame = 0u;
     uint64_t f_start;
     uint32_t i;
 
-    make_frame_cfgs(0.0f, &hi_cfg, &full_cfg);
+    make_frame_cfgs(0.0f, &full_cfg);
     prepare_hero_frame(&full_cfg);
     f_start = timer_us_gettime64();
     for (i = 0u; ; i++) {
         const uint32_t btn = read_buttons();
 
-        if (rtt_fatal) {
-            break;
-        }
         if ((btn & CONT_START) && !(prev_btn & CONT_START)) {
             break;
         }
@@ -1549,14 +1275,19 @@ static void run_interactive(frame_times_t *times) {
         if ((btn & CONT_B) && !(prev_btn & CONT_B)) {
             show_hud = !show_hud;
         }
+        if ((btn & CONT_X) && !(prev_btn & CONT_X)) {
+            frozen = !frozen;
+        }
         prev_btn = btn;
 
-        make_frame_cfgs((float)(i + 1u) * FRAME_S_30FPS, &next_hi, &next_full);
-        render_tatooine_frame(use_bloom, show_hud, i, (float)i * FRAME_S_30FPS,
-                              &hi_cfg, &full_cfg, &next_full,
-                              &times->gpu_us, &times->cpu_us, &times->overlap_us, NULL);
-        hi_cfg = next_hi;
+        const uint32_t next = frozen ? scene_frame : scene_frame + 1u;
+        make_frame_cfgs((float)next * FRAME_S_30FPS, &next_full);
+        render_tatooine_frame(use_bloom, show_hud, scene_frame,
+                              (float)scene_frame * FRAME_S_30FPS,
+                              &full_cfg, &next_full,
+                              &times->gpu_us, &times->cpu_us, &times->overlap_us);
         full_cfg = next_full;
+        scene_frame = next;
         if ((i & (LIVE_FPS_FRAMES - 1u)) == (LIVE_FPS_FRAMES - 1u)) {
             const uint64_t now = timer_us_gettime64();
             const uint64_t dt = now - f_start;
@@ -1605,8 +1336,9 @@ int main(void) {
     sh4der_netshot_files(HACC_TATOOINE_SHOT_PREFIX);
 #endif
 
-    if (!init_tilecut_table(&cut, SCREEN_TW, SCREEN_TH)) {
-        printf("tatooine_640: tilecut init FAILED\n");
+    if (!hacc_bloom_init(&fx_bloom, SCREEN_W, SCREEN_H) ||
+        !hacc_bloom_set_rect(&fx_bloom, sun_bounds)) {
+        printf("tatooine_640: unsupported framebuffer layout\n");
     } else if (!alloc_video_memory()) {
         printf("tatooine_640: VRAM alloc FAILED\n");
     } else {
@@ -1622,9 +1354,6 @@ int main(void) {
     }
 
     /* Shut down in this order so the console returns to its loader by itself. */
-    if (!rtt_fatal) {
-        sh4der_tilecut_end(&cut);
-    }
     sh4der_pvrx_wait_idle();
     print_ta_errors();
 

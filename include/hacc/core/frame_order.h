@@ -4,7 +4,7 @@
  * File: include/hacc/core/frame_order.h
  * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  *
- * A render-to-texture pass (pass.h, used by bloom_wide.h) needs one of KallistiOS's two tile
+ * A render-to-texture pass (pass.h) needs one of KallistiOS's two tile
  * accelerator (TA) buffers, and waits until the chip is idle. A game that registers frame N+1
  * straight into the TA while frame N renders already holds the other buffer, so a pass run
  * then waits for the whole of render N. The fix is the order of the frame, not a new pass:
@@ -13,8 +13,8 @@
  *      RAM-stream kernels). No TA buffer is touched, so this overlaps render N freely.
  *   2. hacc_frame_wait_render: wait for render N. A game whose CPU work is longer than its
  *      render does not wait here at all.
- *   3. Run the render-to-texture passes (the bloom). The chip is idle, so each pass waits only
- *      for its own render, under 1 ms for the whole bloom.
+ *   3. Run the render-to-texture passes. The chip is idle, so each pass waits only
+ *      for its own render.
  *   4. Begin the screen scene and send each list in one burst (hacc_ram_list_send), then
  *      finish. Render N+1 starts at the next vertical blank, as before.
  *

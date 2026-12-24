@@ -7,7 +7,7 @@
  * PURPOSE.
  *   Produces cinematic out-of-focus background blur for cutscenes and sniper/binocular scopes
  *   on PowerVR2 with ZERO CPU readback and ZERO separate depth texture:
- *     - Reuses the 128x64 blurred scene RTT from retained bloom (0-16 KB extra VRAM).
+ *     - Uses a separate 128x64 blurred scene texture.
  *     - Draws one full-screen translucent quad at `inv_z = 1.0f / focal_far_m` with
  *       `PVR_DEPTHCMP_GREATER` and `PVR_DEPTHWRITE_DISABLE`, letting the ISP hardware Z-test
  *       keep foreground subjects razor sharp while blurring everything behind the focal plane.
@@ -17,12 +17,12 @@
  * RECOMMENDED.
  *   - Start with: `focal_far_m = 14.0f` (cutscenes) or `25.0f` (open vistas),
  *     `blur_alpha = 0.65f`, `scope_inner_r = 0.42f`, `scope_outer_r = 0.92f`.
- *   - Do: share the blurred RTT produced by retained bloom and emit the DoF quad inside the
+ *   - Do: supply a blurred scene texture and emit the DoF quad inside the
  *     main `PVR_LIST_TR_POLY` list after opaque geometry.
  *   - Do not: enable `PVR_DEPTHWRITE_ENABLE` on the DoF quad or read back the Z-buffer.
  *
  * BUDGET.
- *   - VRAM: 0 KB extra when sharing retained bloom RTT (16 KB standalone 128x64 RGB565).
+ *   - VRAM: 16 KB for a 128x64 RGB565 target.
  *   - Fill-rate: ~2.0-3.5 ms on out-of-focus tiles at 640x480.
  *   - CPU readback: 0 bytes.
  *

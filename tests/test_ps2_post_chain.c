@@ -15,8 +15,8 @@ int main(void) {
                                | HACC_PS2_POST_FLAG_VIGNETTE | HACC_PS2_POST_FLAG_GRAIN;
 
     hacc_ps2_post_plan(all_flags, 951u * 1024u, 512u * 1024u, &plan);
-    if (!plan.bloom_async_retained || !plan.dof_shares_bloom_rtt) {
-        printf("FAIL expected bloom async + shared DoF RTT\n");
+    if (!plan.bloom_front_buffer) {
+        printf("FAIL expected front buffer bloom\n");
         failed++;
     }
     if (plan.sync_waits_midframe != 0u || plan.pal8_rtt_lut_allowed) {
@@ -28,12 +28,12 @@ int main(void) {
         failed++;
     }
     hacc_ps2_post_plan(all_flags, 16u * 1024u, 0u, &plan);
-    if ((plan.active_flags & HACC_PS2_POST_FLAG_BLOOM) != 0u) {
-        printf("FAIL bloom should be gated out under 16 KiB VRAM\n");
+    if ((plan.active_flags & HACC_PS2_POST_FLAG_BLOOM) == 0u) {
+        printf("FAIL bloom requires no texture allocation\n");
         failed++;
     }
-    if ((plan.active_flags & HACC_PS2_POST_FLAG_DOF) == 0u || plan.dof_shares_bloom_rtt) {
-        printf("FAIL DoF should fall back to own 16 KiB RTT\n");
+    if ((plan.active_flags & HACC_PS2_POST_FLAG_DOF) == 0u) {
+        printf("FAIL DoF should use its own 16 KiB RTT\n");
         failed++;
     }
     hacc_ps2_grade_from_exposure(0.8f, &grade);

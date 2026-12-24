@@ -1,5 +1,5 @@
 /* HACC host test: verify dof_depth.h inv_z, tint packing, and scope ring falloff. */
-#include <math.h>
+#include <sh4zam/shz_scalar.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -14,7 +14,7 @@ int main(void) {
     };
     int failed = 0;
 
-    if (fabsf(hacc_dof_inv_z(10.0f) - 0.1f) > 1e-5f) {
+    if (shz_fabsf(hacc_dof_inv_z(10.0f) - 0.1f) > 1e-5f) {
         printf("FAIL inv_z(10)=%g\n", hacc_dof_inv_z(10.0f));
         failed++;
     }
@@ -30,7 +30,7 @@ int main(void) {
         printf("FAIL scope inner not sharp\n");
         failed++;
     }
-    if (fabsf(hacc_dof_scope_alpha(&p, 0.95f) - p.blur_alpha) > 1e-5f) {
+    if (shz_fabsf(hacc_dof_scope_alpha(&p, 0.95f) - p.blur_alpha) > 1e-5f) {
         printf("FAIL scope outer not peak\n");
         failed++;
     }

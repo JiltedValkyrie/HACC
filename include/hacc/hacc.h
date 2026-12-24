@@ -31,7 +31,7 @@
 #include "effects/material/cel_outline.h"
 #include "effects/material/pbr_material.h"
 #include "effects/volume/vol_cloud.h"
-#include "effects/post/bloom_wide.h"
+#include "effects/post/bloom.h"
 #include "effects/post/neon_edge.h"
 #include "effects/post/thermal.h"
 #include "effects/post/ppv.h"

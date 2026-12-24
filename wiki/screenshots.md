@@ -52,7 +52,7 @@ An angel with a sword, seen from behind, flies over a sea of clouds towards a fl
 
 ## Twin Sun sand planet (`examples/tatooine_bloom_640/main.c`)
 
-A desert homestead under two suns, drawn directly at `640 x 480`. This program is a technical demo. The second picture adds a wide glow around bright areas (bloom, `include/hacc/effects/post/bloom_wide.h`), haze near the ground and film grain.
+A desert homestead under two suns, drawn directly at `640 x 480`. This program is a technical demo. The second picture adds a wide glow around bright areas (six-pass benchmark), haze near the ground and film grain.
 
 | Scene with the bloom switched off | Scene with bloom, haze and film grain |
 | :---: | :---: |

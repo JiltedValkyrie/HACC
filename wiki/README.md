@@ -18,14 +18,16 @@ This wiki is for programmers who build Dreamcast software with KallistiOS and wa
 | --- | --- |
 | [Setup](setup.md) | How to run the tests on a PC (`make test-host`), fetch the libraries the Dreamcast programs need (`make deps`), build the demos and hardware test programs (`make all`), and send one to a console. |
 | [Documentation](documentation.md) | How the headers in `include/hacc/` are organised, what each group is for, and how to write a short program for the chip as assembly text with `hacc_asm`. |
+| [PVR effect budgets](effect-budgets.md) | Share GPU time across effects at 60 or 30 FPS. |
 | [Recommended Settings](recommended-settings.md) | The settings that are known to work on a console, and the hardware faults to steer around. |
 | [Tactical Thermal & NVG Visor](tac_thermal.md) | Zero-readback dual-bank `PAL8BPP` thermal imaging and phosphor night-vision ramps with grain/scanline overlay. |
-| [Depth-Gated Depth of Field](dof_depth.md) | Hardware ISP Z-gated Depth of Field sharing the bloom RTT, plus radial scope focus ring. |
+| [Depth-Gated Depth of Field](dof_depth.md) | Hardware ISP Z-gated Depth of Field using a separate blur target, plus radial scope focus ring. |
 | [Searchlight Cone](searchlight_cone.md) | Sweeping volumetric searchlight cone, ground ellipse, and stealth containment helper. |
 | [Volumetric Cloud Horizon](cloud_horizon.md) | Async high-altitude cloud-sea and concentric horizon skirt presets (`96 x 64` or `0` B reused). |
 | [Canopy Lightshafts & Fog-Gas](canopy_shafts.md) | Zero-VRAM additive canopy lightshaft ribbons and soft grounded dust/fog-gas fade helper. |
 | [PS2 Post-Process Chain](ps2_post_chain.md) | Non-blocking VRAM-gated post-process coordinator with PVR-072-safe exposure split and vignette. |
 | [Surface Materials](pbr-materials.md) | How to give a mesh a lit material (brick, stone, ground, wood, painted): baking the textures, building a material, setting the light and drawing it, with the rules the chip sets. |
+| [Screen bloom](bloom.md) | Sample the preceding screen in the translucent list. |
 | [Twin Sun Bloom Guide](twin-sun-bloom-guide.md) | A worked example: the settings and steps behind the `640 x 480` desert demo with two suns and a soft glow around bright areas (bloom). |
 | [Screenshots](screenshots.md) | Pictures captured from a retail Dreamcast running the demos. |
 | [Benchmarks](benchmarks.md) | CPU and GPU times measured on a console, and the results of the hardware test programs. |
