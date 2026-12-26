@@ -32,11 +32,25 @@
 #ifdef _arch_dreamcast
 #include <kos.h>
 
+/* kosmos:node
+   id: hacc.pt.ref_set
+   title: PT alpha ref set
+   call: hacc_punch_ref_set
+   stage: setup
+   arg: ref int "Alpha ref" min=0 max=255 default=128
+*/
 /* Set the punch-through reference, 0 to 255. Call only while the chip is idle. */
 static inline void hacc_punch_ref_set(uint32_t ref) {
     PVR_SET(PVR_PT_ALPHA_REF, ref & HACC_PUNCH_REF_MASK);
 }
 
+/* kosmos:node
+   id: hacc.pt.ref_get
+   title: PT alpha ref get
+   call: hacc_punch_ref_get
+   stage: pure
+   out: return int "Alpha ref"
+*/
 /* The punch-through reference the chip holds now. */
 static inline uint32_t hacc_punch_ref_get(void) {
     return PVR_GET(PVR_PT_ALPHA_REF) & HACC_PUNCH_REF_MASK;

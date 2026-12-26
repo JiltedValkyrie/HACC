@@ -343,6 +343,13 @@ typedef struct hacc_pbr_smooth {
 } hacc_pbr_smooth_t;
 
 /* Set the smooth shading settings to their defaults: off, with a 60 degree angle limit. */
+/* kosmos:node
+   id: hacc.pbr.smooth_defaults
+   title: PBR smooth defaults
+   call: hacc_pbr_smooth_defaults
+   stage: setup
+   arg: smooth runtime
+*/
 static inline void hacc_pbr_smooth_defaults(hacc_pbr_smooth_t *smooth) {
     smooth->enabled = false;
     smooth->angle_limit = HACC_PBR_SMOOTH_ANGLE_DEFAULT;
@@ -446,6 +453,13 @@ static inline const hacc_pbr_texture_set_t *hacc_pbr_pick_texture_set(
 }
 
 /* Set every parallax setting to its default, with the stage switched off and no heightmap. */
+/* kosmos:node
+   id: hacc.pbr.pom_defaults
+   title: PBR POM defaults
+   call: hacc_pbr_pom_defaults
+   stage: setup
+   arg: pom runtime
+*/
 static inline void hacc_pbr_pom_defaults(hacc_pbr_pom_t *pom) {
     const hacc_pbr_texture_src_t none = { 0 };
 
@@ -532,6 +546,15 @@ static inline uint32_t hacc_pbr_pom_level_top(hacc_pbr_pom_compare_t compare) {
  * The height of step `step` of `steps`, 0 at the bottom of the relief and 1 at the top:
  * the middle of its slice. Usable on the host.
  */
+/* kosmos:node
+   id: hacc.pbr.pom_step_height
+   title: PBR POM step height
+   call: hacc_pbr_pom_step_height
+   stage: pure
+   arg: steps int "Steps" min=1 max=16 default=4
+   arg: step int "Step" min=0 max=15 default=0
+   out: return float "Height"
+*/
 static inline float hacc_pbr_pom_step_height(uint32_t steps, uint32_t step) {
     return 1.0f - ((float)step + 0.5f) / (float)steps;
 }

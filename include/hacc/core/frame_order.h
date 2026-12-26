@@ -42,6 +42,15 @@ typedef struct hacc_ram_list {
     uint32_t used;
 } hacc_ram_list_t;
 
+/* kosmos:node
+   id: hacc.frame.list_init
+   title: RAM list init
+   call: hacc_ram_list_init
+   stage: setup
+   arg: list runtime
+   arg: data runtime
+   arg: cap int "Capacity bytes" default=0
+*/
 /* Point list at caller memory and empty it. data must be 32-byte aligned. */
 static inline void hacc_ram_list_init(hacc_ram_list_t *list, void *data, uint32_t cap) {
     list->data = (uint8_t *)data;
@@ -49,6 +58,13 @@ static inline void hacc_ram_list_init(hacc_ram_list_t *list, void *data, uint32_
     list->used = 0u;
 }
 
+/* kosmos:node
+   id: hacc.frame.list_reset
+   title: RAM list reset
+   call: hacc_ram_list_reset
+   stage: step
+   arg: list runtime
+*/
 /* Empty the list at the start of a frame. */
 static inline void hacc_ram_list_reset(hacc_ram_list_t *list) {
     list->used = 0u;
@@ -93,6 +109,13 @@ static inline void hacc_ram_list_send(const hacc_ram_list_t *list) {
  * bounded wait failed, and the caller should stop rendering and shut down. With
  * sh4der_pvrx_wait_hook on, the wait wakes as soon as the render is done.
  */
+/* kosmos:node
+   id: hacc.frame.wait_render
+   title: Wait render idle
+   call: hacc_frame_wait_render
+   stage: step
+   out: return bool "Idle"
+*/
 static inline bool hacc_frame_wait_render(void) {
     return sh4der_pvrx_wait_idle() == 0;
 }

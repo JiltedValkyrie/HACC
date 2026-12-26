@@ -97,6 +97,15 @@ static inline uint32_t hacc_palette_pack_1555_(uint32_t argb) {
  * Pack an ARGB8888 colour as one palette entry in format fmt. A 16-bit format leaves the
  * upper half of the entry 0, as the chip wants. Usable on the host.
  */
+/* kosmos:node
+   id: hacc.palette.pack_as
+   title: Pack palette entry
+   call: hacc_palette_pack_as
+   stage: pure
+   arg: fmt int "Palette format" min=0 max=3 default=2
+   arg: argb int "ARGB8888" default=0
+   out: return int "Packed entry"
+*/
 static inline uint32_t hacc_palette_pack_as(hacc_palette_format_t fmt, uint32_t argb) {
     switch (fmt) {
     case HACC_PALETTE_ARGB4444:

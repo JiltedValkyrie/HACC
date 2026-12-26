@@ -57,6 +57,21 @@ typedef struct hacc_rtt_pass {
  * caller must draw nothing for this pass: no pvr_list_begin and no polygons. The check costs
  * one compare.
  */
+/* kosmos:node
+   id: hacc.pass.rtt_begin
+   title: RTT pass begin
+   call: hacc_rtt_begin
+   stage: step
+   arg: cut runtime
+   arg: pass runtime
+   arg: target runtime
+   arg: w int "Width" default=256
+   arg: h int "Height" default=128
+   arg: stride_px int "Stride px" default=256
+   arg: tw int "Tile width" default=8
+   arg: th int "Tile height" default=4
+   out: return bool "Begun"
+*/
 static inline bool hacc_rtt_begin(sh4der_tilecut_t *cut,
                                   hacc_rtt_pass_t *pass,
                                   pvr_ptr_t target,
@@ -96,6 +111,17 @@ static inline bool hacc_rtt_begin(sh4der_tilecut_t *cut,
  * shutdown: pvr_shutdown, and pvr_init builds the tile tables anew. It must not call
  * sh4der_tilecut_end itself on the way. The two checks cost two compares.
  */
+/* kosmos:node
+   id: hacc.pass.rtt_end
+   title: RTT pass end
+   call: hacc_rtt_end
+   stage: step
+   arg: cut runtime
+   arg: pass runtime
+   out: cpu_us int "CPU us"
+   out: gpu_us int "GPU us"
+   out: return bool "Clean"
+*/
 static inline bool hacc_rtt_end(sh4der_tilecut_t *cut,
                                 hacc_rtt_pass_t *pass,
                                 uint32_t *cpu_us,

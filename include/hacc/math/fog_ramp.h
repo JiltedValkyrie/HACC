@@ -25,6 +25,14 @@ enum hacc_fog_mode {
  * a smooth S curve, or a pulse that is 0 at both ends and 1 in the middle. Any other mode
  * gives the straight line.
  */
+/* kosmos:node
+   id: hacc.fog.fill_ramp
+   title: Fog ramp fill
+   call: hacc_fog_fill_ramp
+   stage: setup
+   arg: tbl runtime
+   arg: mode int "Curve mode" min=0 max=2 default=0
+*/
 static inline void hacc_fog_fill_ramp(float tbl[HACC_FOG_TABLE_SIZE], uint32_t mode) {
     uint32_t i;
 
@@ -50,6 +58,17 @@ static inline void hacc_fog_fill_ramp(float tbl[HACC_FOG_TABLE_SIZE], uint32_t m
  * Send a fog table to the chip. far_z is the depth where the table ends, and r, g, b are
  * the fog colour in 0..1.
  */
+/* kosmos:node
+   id: hacc.fog.upload_ramp
+   title: Fog ramp upload
+   call: hacc_fog_upload_ramp
+   stage: setup
+   arg: tbl runtime
+   arg: far_z float "Far depth" min=1 max=2000 default=150
+   arg: r float "Red" min=0 max=1 default=0.5
+   arg: g float "Green" min=0 max=1 default=0.5
+   arg: b float "Blue" min=0 max=1 default=0.5
+*/
 static inline void hacc_fog_upload_ramp(const float tbl[HACC_FOG_TABLE_SIZE],
                                         float far_z,
                                         float r,

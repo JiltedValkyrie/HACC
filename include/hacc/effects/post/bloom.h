@@ -47,6 +47,14 @@ static inline bool hacc_bloom_valid_rect(hacc_bloom_rect_t r, unsigned height) {
            r.x1 - r.x0 >= 2u * HACC_BLOOM_STEP && r.y1 - r.y0 > 2u * HACC_BLOOM_STEP;
 }
 
+/* kosmos:node
+   id: hacc.bloom.half
+   title: Bloom half ARGB
+   call: hacc_bloom_half
+   stage: pure
+   arg: rgb int "ARGB" default=0
+   out: return int "Half ARGB"
+*/
 /* Limit total feedback to half the input. Threshold follows tint and gain. */
 static inline uint32_t hacc_bloom_half(uint32_t rgb) {
     return 0xff000000u | ((rgb & 0x00fefefeu) >> 1);
@@ -64,6 +72,16 @@ typedef struct hacc_bloom {
     hacc_bloom_rect_t rect;
 } hacc_bloom_t;
 
+/* kosmos:node
+   id: hacc.bloom.init
+   title: Bloom init
+   call: hacc_bloom_init
+   stage: setup
+   arg: fx runtime
+   arg: width int "Width" default=640
+   arg: height int "Height" default=480
+   out: return bool "Ready"
+*/
 /* Call once after video setup, with the PVR idle. Stride is global to all X32 textures. */
 static inline bool hacc_bloom_init(hacc_bloom_t *fx, unsigned width, unsigned height) {
     if (!fx) {

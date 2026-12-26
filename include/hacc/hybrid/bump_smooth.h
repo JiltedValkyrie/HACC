@@ -84,6 +84,14 @@ typedef struct hacc_bump_smooth_vtx {
     ((uint32_t)(sizeof(hacc_bump_smooth_vtx_t) + sizeof(uint16_t)))
 
 /* Scratch bytes hacc_bump_smooth_frames needs for vtx_count vertices, a multiple of 4. */
+/* kosmos:node
+   id: hacc.bump_smooth.scratch_bytes
+   title: Bump smooth scratch
+   call: hacc_bump_smooth_scratch_bytes
+   stage: pure
+   arg: vtx_count int "Vertex count" default=0
+   out: return int "Scratch bytes"
+*/
 static inline uint32_t hacc_bump_smooth_scratch_bytes(uint32_t vtx_count) {
     const uint32_t bytes = vtx_count * HACC_BUMP_SMOOTH_SCRATCH_BYTES_PER_VTX;
 
@@ -301,6 +309,16 @@ static inline bool hacc_bump_smooth_no_dir_(uint32_t word) {
  * True when a triangle whose vertices hold these three words would blend its direction the
  * long way round: its Q values spread over more than half a turn.
  */
+/* kosmos:node
+   id: hacc.bump_smooth.wraps
+   title: Bump smooth wraps
+   call: hacc_bump_smooth_wraps
+   stage: pure
+   arg: a int "Word A" default=0
+   arg: b int "Word B" default=0
+   arg: c int "Word C" default=0
+   out: return bool "Wraps"
+*/
 static inline bool hacc_bump_smooth_wraps(uint32_t a, uint32_t b, uint32_t c) {
     const uint32_t qa = hacc_bump_smooth_q_(a);
     const uint32_t qb = hacc_bump_smooth_q_(b);
