@@ -102,6 +102,16 @@ typedef struct hacc_layer_depth {
  * The 1/z a later layer of depth sends for a vertex whose first-layer 1/z is inv_z. One
  * multiply; call it when the later layer's vertices are written.
  */
+/* kosmos:node
+   id: hacc.layer_depth.later_inv_z
+   title: Layer depth biased inv Z
+   call: hacc_layer_depth_later_inv_z
+   stage: pure
+   arg: depth runtime
+   arg: inv_z float "Inverse Z"
+   out: return float "Biased 1/z"
+   see: wiki/pbr-materials.md
+*/
 static inline float hacc_layer_depth_later_inv_z(const hacc_layer_depth_t *depth, float inv_z) {
     return inv_z * depth->later_inv_z_scale;
 }
@@ -110,6 +120,16 @@ static inline float hacc_layer_depth_later_inv_z(const hacc_layer_depth_t *depth
 #include <kos.h>
 
 /* Set the depth test of cxt for the first layer of a stack (first true) or a later one. */
+/* kosmos:node
+   id: hacc.layer_depth.apply
+   title: Layer depth apply
+   call: hacc_layer_depth_apply
+   stage: setup
+   arg: cxt runtime
+   arg: depth runtime
+   arg: first bool "First layer" default=1
+   see: wiki/pbr-materials.md
+*/
 static inline void hacc_layer_depth_apply(pvr_poly_cxt_t *cxt,
                                           const hacc_layer_depth_t *depth,
                                           bool first) {

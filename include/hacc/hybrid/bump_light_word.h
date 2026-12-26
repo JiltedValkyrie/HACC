@@ -80,6 +80,16 @@ typedef struct hacc_bump_frame {
  * A zero normal, or a u_axis along the normal, gives zero vectors, and every word made from
  * that frame then holds only its constant weight K1.
  */
+/* kosmos:node
+   id: hacc.bump.frame_make
+   title: Bump tangent frame
+   call: hacc_bump_frame_make
+   stage: setup
+   arg: u_axis vec3 "U axis"
+   arg: v_axis vec3 "V axis"
+   arg: normal vec3 "Normal"
+   see: wiki/pbr-materials.md
+*/
 static inline hacc_bump_frame_t hacc_bump_frame_make(shz_vec3_t u_axis,
                                                      shz_vec3_t v_axis,
                                                      shz_vec3_t normal) {
@@ -149,6 +159,16 @@ static inline float hacc_bump_specular_k23_(float strength) {
  * point away from the surface. For a far light and a far viewer it is the same for every
  * polygon of an object, so work it out once for each draw.
  */
+/* kosmos:node
+   id: hacc.bump.half_vector
+   title: Bump half vector
+   call: hacc_bump_half_vector
+   stage: pure
+   arg: light_dir vec3 "Light direction" optional runtime=sun
+   arg: view_dir vec3 "View direction"
+   out: return vec3 "Half vector"
+   see: wiki/pbr-materials.md
+*/
 static inline shz_vec3_t hacc_bump_half_vector(shz_vec3_t light_dir, shz_vec3_t view_dir) {
     return shz_vec3_normalize_safe(shz_vec3_add(light_dir, view_dir));
 }
@@ -163,6 +183,18 @@ static inline shz_vec3_t hacc_bump_half_vector(shz_vec3_t light_dir, shz_vec3_t 
  * Returns the packed offset colour. Cost: three dot products, one square root and one
  * arctangent, about 1 microsecond (estimate).
  */
+/* kosmos:node
+   id: hacc.bump.diffuse_word
+   title: Bump diffuse word
+   call: hacc_bump_diffuse_word
+   stage: pure
+   arg: f runtime
+   arg: light_dir vec3 "Light direction" optional runtime=sun
+   arg: wrap float "Wrap" min=0 max=1 default=1
+   arg: brightness float "Brightness" min=0 max=1 default=1
+   out: return int "Light word"
+   see: wiki/pbr-materials.md
+*/
 static inline uint32_t hacc_bump_diffuse_word(const hacc_bump_frame_t *f,
                                               shz_vec3_t light_dir,
                                               float wrap,
@@ -181,6 +213,18 @@ static inline uint32_t hacc_bump_diffuse_word(const hacc_bump_frame_t *f,
  *   strength   0..1
  * Returns the packed offset colour, with K1 = 0.
  */
+/* kosmos:node
+   id: hacc.bump.specular_word
+   title: Bump specular word
+   call: hacc_bump_specular_word
+   stage: pure
+   arg: f runtime
+   arg: light_dir vec3 "Light direction" optional runtime=sun
+   arg: view_dir vec3 "View direction"
+   arg: strength float "Strength" min=0 max=1 default=1
+   out: return int "Light word"
+   see: wiki/pbr-materials.md
+*/
 static inline uint32_t hacc_bump_specular_word(const hacc_bump_frame_t *f,
                                                shz_vec3_t light_dir,
                                                shz_vec3_t view_dir,
@@ -194,6 +238,16 @@ static inline uint32_t hacc_bump_specular_word(const hacc_bump_frame_t *f,
  * it to dim a word that was worked out earlier, for example one stored at load time.
  * Whole-number work only: factor is taken in steps of 1/256 and each weight rounds down.
  */
+/* kosmos:node
+   id: hacc.bump.word_attenuate
+   title: Bump word attenuate
+   call: hacc_bump_word_attenuate
+   stage: pure
+   arg: word int "Light word"
+   arg: factor float "Factor" min=0 max=1 default=1
+   out: return int "Light word"
+   see: wiki/pbr-materials.md
+*/
 static inline uint32_t hacc_bump_word_attenuate(uint32_t word, float factor) {
     const float steps = shz_clampf(factor, 0.0f, 1.0f) * HACC_BUMP_LIGHT_FACTOR_ONE;
     const uint32_t f = (uint32_t)(steps + HACC_BUMP_LIGHT_ROUND);

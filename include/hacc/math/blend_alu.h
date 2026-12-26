@@ -125,6 +125,14 @@ static inline void hacc_alu_init_depth(hacc_alu_t *a, const hacc_layer_depth_t *
 }
 
 /* Compile every header in a for screen layers. Call once at load time, after pvr_init. */
+/* kosmos:node
+   id: hacc.alu.init
+   title: ALU blend init
+   call: hacc_alu_init
+   stage: setup
+   arg: a runtime
+   see: docs/HACC_SPEC.md
+*/
 static inline void hacc_alu_init(hacc_alu_t *a) {
     const hacc_layer_depth_t depth = HACC_LAYER_DEPTH_SCREEN_INIT;
 
@@ -176,6 +184,18 @@ static inline void hacc_math_shl1_r0(const hacc_alu_t *a, float w, float h, floa
 }
 
 /* R0 = clamp(R0 + col). */
+/* kosmos:node
+   id: hacc.alu.add_col_r0
+   title: ALU add colour R0
+   call: hacc_math_add_col_r0
+   stage: frame
+   arg: a runtime
+   arg: w float "Width" min=1 max=640 default=640 unit=px
+   arg: h float "Height" min=1 max=480 default=480 unit=px
+   arg: z float "Depth" min=0 default=1
+   arg: col int "Colour ARGB"
+   see: docs/HACC_SPEC.md
+*/
 static inline void hacc_math_add_col_r0(const hacc_alu_t *a,
                                         float w,
                                         float h,
@@ -186,6 +206,18 @@ static inline void hacc_math_add_col_r0(const hacc_alu_t *a,
 }
 
 /* R0 = (R0 * k(col)) >> 8. */
+/* kosmos:node
+   id: hacc.alu.mul_col_r0
+   title: ALU mul colour R0
+   call: hacc_math_mul_col_r0
+   stage: frame
+   arg: a runtime
+   arg: w float "Width" min=1 max=640 default=640 unit=px
+   arg: h float "Height" min=1 max=480 default=480 unit=px
+   arg: z float "Depth" min=0 default=1
+   arg: col int "Colour ARGB"
+   see: docs/HACC_SPEC.md
+*/
 static inline void hacc_math_mul_col_r0(const hacc_alu_t *a,
                                         float w,
                                         float h,

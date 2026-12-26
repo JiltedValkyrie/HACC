@@ -19,6 +19,18 @@
  * texel with elevation S and azimuth R the chip outputs
  * K1 + K2 * sin(S) + K3 * cos(S) * cos(R - Q), where Q (q_dir) is the light direction.
  */
+/* kosmos:node
+   id: hacc.bump.pack_oargb
+   title: Pack bump OARGB
+   call: hacc_bump_pack_oargb
+   stage: pure
+   arg: k1 int "K1" min=0 max=255 default=128
+   arg: k2 int "K2" min=0 max=255 default=0
+   arg: k3 int "K3" min=0 max=255 default=0
+   arg: q_dir int "Azimuth Q" min=0 max=255 default=0
+   out: return int "OARGB word"
+   see: wiki/pbr-materials.md
+*/
 static inline uint32_t hacc_bump_pack_oargb(uint8_t k1,
                                             uint8_t k2,
                                             uint8_t k3,
@@ -121,6 +133,20 @@ static inline void hacc_bump_apply_blend_(pvr_poly_cxt_t *cxt, hacc_bump_blend_t
  * Returns false and compiles nothing when the texture is not twiddled and filter is not
  * PVR_FILTER_NONE: that combination hangs Holly 2.42.
  */
+/* kosmos:node
+   id: hacc.bump.compile_hdr_opts
+   title: Compile bump header
+   call: hacc_bump_compile_hdr_opts
+   stage: setup
+   arg: hdr runtime
+   arg: list runtime
+   arg: tw int "Width" min=8 max=1024 default=128 unit=px
+   arg: th int "Height" min=8 max=1024 default=128 unit=px
+   arg: bump_tex runtime
+   arg: opts runtime
+   out: return bool "OK"
+   see: wiki/pbr-materials.md
+*/
 static inline bool hacc_bump_compile_hdr_opts(pvr_poly_hdr_t *hdr,
                                               pvr_list_t list,
                                               int tw,
