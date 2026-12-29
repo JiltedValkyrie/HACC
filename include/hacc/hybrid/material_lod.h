@@ -19,9 +19,17 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <sh4zam/shz_sh4zam.h>
 
 /* Maximum material slot index supported by the 32-bit slot_lock_fused mask. */
 #define HACC_MAT_LOD_MAX_SLOTS 32u
+
+/* Projected screen-size mip-band thresholds (pixels) matching hardware mip bands. */
+#define HACC_MIP0_PX           256.0f
+#define HACC_MIP1_PX           128.0f
+#define HACC_MIP2_PX           64.0f
+#define HACC_MIP_MIN_DEPTH     1.0e-4f
+#define HACC_MIP_MAX_SCREEN_PX 1.0e6f
 
 /*
  * Material shading tiers for 3-tier distance LOD plus per-slot fused chrome override.
@@ -102,6 +110,139 @@ static inline bool hacc_mat_lod_use_bump(const hacc_mat_lod_cfg_t *cfg, float di
         return false;
     }
     return dist_m < cfg->near_end_m;
+}
+
+/* Mip-map screen-size LOD bands (Mip 0-1 = NEAR, Mip 2 = FAR, Mip 3+ = XFAR). */
+typedef enum hacc_mip_band {
+    HACC_MIP_BAND_0 = 0,
+    HACC_MIP_BAND_1 = 1,
+    HACC_MIP_BAND_2 = 2,
+    HACC_MIP_BAND_3P = 3
+} hacc_mip_band_t;
+
+/* 3-preset graphics quality levels for character shading tier selection. */
+typedef enum hacc_char_preset {
+    HACC_CHAR_PRESET_PERFORMANCE = 0,
+    HACC_CHAR_PRESET_BALANCED = 1,
+    HACC_CHAR_PRESET_FIDELITY = 2
+} hacc_char_preset_t;
+
+/* Character shading mode resolved from preset, mip band, and hero flag. */
+typedef enum hacc_char_tier {
+    HACC_CHAR_TIER_PAL_1P_BUMP = 0,
+    HACC_CHAR_TIER_PAL_TURBO_VTX = 1,
+    HACC_CHAR_TIER_PAL_TURBO_LUT = 2,
+    HACC_CHAR_TIER_GREY_PBR = 3
+} hacc_char_tier_t;
+
+/*
+ * Compute projected screen diameter in pixels using SH4ZAM fast reciprocal:
+ *   screen_px = (2.0f * world_radius) * focal_px * shz_invf(depth)
+ * Automatically scales with camera zoom/FOV (focal_px) and actor size (world_radius).
+ */
+static inline float hacc_mip_screen_px(float world_radius, float focal_px, float depth) {
+    if (world_radius <= 0.0f || focal_px <= 0.0f) {
+        return 0.0f;
+    }
+    if (depth <= HACC_MIP_MIN_DEPTH) {
+        return HACC_MIP_MAX_SCREEN_PX;
+    }
+    return (2.0f * world_radius) * focal_px * shz_invf(depth);
+}
+
+/* Map a projected screen size in pixels to a mip-map band (0, 1, 2, or 3+). */
+static inline hacc_mip_band_t hacc_mip_band_from_px(float screen_px) {
+    if (screen_px >= HACC_MIP0_PX) {
+        return HACC_MIP_BAND_0;
+    }
+    if (screen_px >= HACC_MIP1_PX) {
+        return HACC_MIP_BAND_1;
+    }
+    if (screen_px >= HACC_MIP2_PX) {
+        return HACC_MIP_BAND_2;
+    }
+    return HACC_MIP_BAND_3P;
+}
+
+/* Compute the mip-map LOD band directly from world radius, focal length, and depth. */
+static inline hacc_mip_band_t hacc_mip_band_select(float world_radius,
+                                                   float focal_px,
+                                                   float depth) {
+    return hacc_mip_band_from_px(hacc_mip_screen_px(world_radius, focal_px, depth));
+}
+
+/*
+ * Return true when extra visor/detail layers (e.g. hardware bump TR pass) are enabled.
+ * From MIP2 onward, drop extra layers except opaque and environment reflection.
+ */
+static inline bool hacc_mip_visor_bump_enabled(hacc_mip_band_t band) {
+    return band <= HACC_MIP_BAND_1;
+}
+
+/*
+ * Resolve character shading tier from graphics preset, mip-map band, hero status,
+ * and cutscene context:
+ *   Performance: MIP0-2 = PAL TURBO LUT, MIP3+ = Grey PBR (XFAR 1P)
+ *   Balanced:    MIP0 = PAL TURBO VTX, MIP1 = LUT (gameplay) / VTX (cutscene),
+ *                MIP2 = PAL TURBO LUT, MIP3+ = Grey PBR (XFAR 1P)
+ *   Fidelity:    MIP0 = PAL 1P BUMP (hero) / PAL TURBO VTX (non-hero),
+ *                MIP1 = PAL TURBO VTX, MIP2 = PAL TURBO LUT, MIP3+ = Grey PBR (XFAR 1P)
+ */
+static inline hacc_char_tier_t hacc_char_lod_select_ctx(hacc_char_preset_t preset,
+                                                        hacc_mip_band_t band,
+                                                        bool is_hero,
+                                                        bool is_cutscene) {
+    if (preset == HACC_CHAR_PRESET_PERFORMANCE) {
+        return (band <= HACC_MIP_BAND_2) ? HACC_CHAR_TIER_PAL_TURBO_LUT
+                                         : HACC_CHAR_TIER_GREY_PBR;
+    }
+    if (preset == HACC_CHAR_PRESET_BALANCED) {
+        if (band == HACC_MIP_BAND_0) {
+            return HACC_CHAR_TIER_PAL_TURBO_VTX;
+        }
+        if (band == HACC_MIP_BAND_1) {
+            return is_cutscene ? HACC_CHAR_TIER_PAL_TURBO_VTX
+                               : HACC_CHAR_TIER_PAL_TURBO_LUT;
+        }
+        return (band == HACC_MIP_BAND_2) ? HACC_CHAR_TIER_PAL_TURBO_LUT
+                                         : HACC_CHAR_TIER_GREY_PBR;
+    }
+    if (band == HACC_MIP_BAND_0) {
+        return is_hero ? HACC_CHAR_TIER_PAL_1P_BUMP : HACC_CHAR_TIER_PAL_TURBO_VTX;
+    }
+    if (band == HACC_MIP_BAND_1) {
+        return HACC_CHAR_TIER_PAL_TURBO_VTX;
+    }
+    return (band == HACC_MIP_BAND_2) ? HACC_CHAR_TIER_PAL_TURBO_LUT
+                                     : HACC_CHAR_TIER_GREY_PBR;
+}
+
+/* Gameplay wrapper resolving character shading tier with is_cutscene = false. */
+static inline hacc_char_tier_t hacc_char_lod_select(hacc_char_preset_t preset,
+                                                    hacc_mip_band_t band,
+                                                    bool is_hero) {
+    return hacc_char_lod_select_ctx(preset, band, is_hero, false);
+}
+
+/* Convenience wrapper computing projected mip band and resolving tier with cutscene flag. */
+static inline hacc_char_tier_t hacc_char_lod_eval_ctx(hacc_char_preset_t preset,
+                                                      float world_radius,
+                                                      float focal_px,
+                                                      float depth,
+                                                      bool is_hero,
+                                                      bool is_cutscene) {
+    const hacc_mip_band_t band = hacc_mip_band_select(world_radius, focal_px, depth);
+
+    return hacc_char_lod_select_ctx(preset, band, is_hero, is_cutscene);
+}
+
+/* Convenience wrapper computing projected mip band and resolving gameplay character tier. */
+static inline hacc_char_tier_t hacc_char_lod_eval(hacc_char_preset_t preset,
+                                                  float world_radius,
+                                                  float focal_px,
+                                                  float depth,
+                                                  bool is_hero) {
+    return hacc_char_lod_eval_ctx(preset, world_radius, focal_px, depth, is_hero, false);
 }
 
 #endif

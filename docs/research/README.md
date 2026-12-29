@@ -19,6 +19,7 @@ Every pixel is shaded by the PVR, and nothing falls back to the CPU for per-pixe
 | [11-post-process-volume.md](11-post-process-volume.md) | Post-process volumes in the style of Unreal's: settings blended by camera position, the fixed order of the camera effects, whole-picture looks by table regrade, post-process materials, three presets with their costs |
 | [12-material-nodes.md](12-material-nodes.md) | Material nodes for the KOSMOS Designer: pin types, one node for each HACC layer kind, connection rules and compile errors, master material with instances and plug-in functions, compile walk with cost readout, JSON file formats |
 | [13-register-stencil.md](13-register-stencil.md) | Counting shadow volumes behind the surface (depth-fail) in the ACC2 blend register: how, the console check, 10 ns per layer-pixel, and the seven-volume limit |
+| [15-mip-lod-material-blending.md](15-mip-lod-material-blending.md) | Single-pass PAL8 PBR material blending and mip-band LOD switching on PowerVR2: real Dreamcast hardware measurements, recommended three-preset matrix, visor rules and setup guide |
 
 ## Cost model used on every page
 
