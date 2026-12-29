@@ -55,7 +55,7 @@ For that geometry use KOSMOS Maths (`kosmaths`, fetched with SH4DER-PVR as descr
 | Skip objects outside the view before any matrix work | `ksma_planes6_cull_batch` (`ksma_planes.h`) |
 | Skinned characters | `ksma_skin.h`, `ksma_seam_pair.h` |
 
-HACC also has a small optional layer of per-vertex helpers that run on the SH-4, in `include/hacc/hybrid/` (cartoon shading of one vertex, colouring one vertex of a cloud, pushing a vertex outwards for an ink outline, and the light value of one bump-mapped triangle). `hacc/hacc.h` does not include them; include the header you need yourself.
+HACC also has a small optional layer of per-vertex and material-blend helpers that run on the SH-4, in `include/hacc/hybrid/` (cartoon shading of one vertex, colouring one vertex of a cloud, pushing a vertex outwards for an ink outline, the light value of one bump-mapped triangle, and the 3-tier `PAL8BPP` / fused material-blend LOD helpers in [Material Blend & 3-Tier LOD](material-blend-lod.md)). `hacc/hacc.h` does not include them; include the header you need yourself. For characters and hero meshes, use `HACC_MAT_TIER_PALETTE_BUMP` close up, `HACC_MAT_TIER_PALETTE_FLAT` at medium distance, and `HACC_MAT_TIER_FLAT_OPAQUE` (all extra layers off) at far+ distance, with `slot_lock_fused` for small mirror/visor slots.
 
 ## 4. Hardware rules you must follow
 
