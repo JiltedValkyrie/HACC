@@ -98,7 +98,7 @@ static uint32_t test_palette_mask_and_shade(void) {
     for (i = 0u; i < HACC_PAL_ENTRIES; ++i) {
         const bool matte = (i & 1u) == 0u;
 
-        if (matte && (lut.sheen_scale[i] != 0.0f || out_with_env[i] != out_no_env[i])) {
+        if (matte && (lut.s0_scale[i] != 0.0f || out_with_env[i] != out_no_env[i])) {
             printf("FAIL masked entry %lu received env sheen\n", (unsigned long)i);
             errs++;
             break;

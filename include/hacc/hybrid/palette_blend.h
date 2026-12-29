@@ -1,14 +1,13 @@
 /*
- * HACC Hybrid (optional SH-4 helper): S3 masked PAL8 palette shading and header compilation.
+ * HACC Hybrid (optional SH-4 helper): S3 3D-bump masked PAL8 palette shading and headers.
  *
  * File: include/hacc/hybrid/palette_blend.h
  * HACC Shader Language by Jilted Valkyrie, 2027. MIT License.
  *
- * Pre-bakes a 256-entry PAL8 material codebook into float lookup tables (hacc_pal_lut_t) so
- * per-frame palette updates avoid byte unpacking, mask scaling, and vertical env-map math.
- * A per-entry metallic/specular mask (0..255) keeps matte or black codebook entries at 0%
- * environment sheen while metallic entries receive neutral, tint-controlled highlights via
- * SH4ZAM and KOSMOS Maths saturated RGB addition.
+ * Pre-bakes a 256-entry PAL8 material codebook into float lookup tables (hacc_pal_lut_t)
+ * storing full unit 3D bump normals (nx, ny, nz), albedo RGB, and per-entry metallic mask.
+ * Each frame hacc_pal_shade_bank evaluates the real 3D per-entry dot product (n . light_dir)
+ * plus masked neutral environment sheen in a single PAL8BPP pass with zero vertex doubling.
  */
 
 #ifndef HACC_HYBRID_PALETTE_BLEND_H
@@ -28,14 +27,17 @@
 #define HACC_PAL_INV_255        0.0039215686f
 #define HACC_PAL_UV_MAX         0.999f
 
-/* S3 diffuse and environment reflection constants. */
-#define HACC_PAL_AMB_BASE       0.42f
-#define HACC_PAL_FACING_SCALE   0.58f
-#define HACC_PAL_KEY_Y_BIAS     0.40f
-#define HACC_PAL_SHEEN_BASE     0.25f
-#define HACC_PAL_SHEEN_SPEC     0.75f
+/* S3 3D bump diffuse, environment reflection, and cool-blue bevel rim constants. */
+#define HACC_PAL_AMB_BASE       0.36f
+#define HACC_PAL_BUMP_DIFF      0.64f
+#define HACC_PAL_SHEEN_BASE     0.22f
+#define HACC_PAL_SHEEN_SPEC     0.78f
 #define HACC_PAL_ENV_SCALE      0.45f
 #define HACC_PAL_ENV_CENTER     0.5f
+#define HACC_PAL_RIM_GAIN       0.48f
+#define HACC_PAL_RIM_R          65.0f
+#define HACC_PAL_RIM_G          175.0f
+#define HACC_PAL_RIM_B          255.0f
 
 /*
  * Environment map and neutral metallic tint parameters for PAL8 palette shading.
@@ -54,15 +56,17 @@ typedef struct hacc_pal_env_cfg {
 } hacc_pal_env_cfg_t;
 
 /*
- * Pre-baked 256-entry PAL8 LUT for fast per-frame S3 palette shading.
+ * Pre-baked 256-entry PAL8 LUT for single-pass 3D bump + masked env palette shading.
  * 32-byte aligned for SH-4 operand cache line friendliness.
  */
 typedef struct hacc_pal_lut {
     float rgb_r[HACC_PAL_ENTRIES];
     float rgb_g[HACC_PAL_ENTRIES];
     float rgb_b[HACC_PAL_ENTRIES];
-    float facing_scale[HACC_PAL_ENTRIES];
-    float sheen_scale[HACC_PAL_ENTRIES];
+    float nx[HACC_PAL_ENTRIES];
+    float ny[HACC_PAL_ENTRIES];
+    float nz[HACC_PAL_ENTRIES];
+    float mask_gain[HACC_PAL_ENTRIES];
     float s0_scale[HACC_PAL_ENTRIES];
     float s1_scale[HACC_PAL_ENTRIES];
     uint32_t ev_row[HACC_PAL_ENTRIES];
@@ -79,8 +83,8 @@ static inline uint32_t hacc_pal_pack_rgb_(float r, float g, float b) {
 }
 
 /*
- * Build a 256-entry S3 palette LUT at load time from baked codebook colours, normals,
- * and an optional per-entry metallic/specular mask (0 = matte, 255 = full sheen).
+ * Build a 256-entry S3 3D-bump palette LUT at load time from baked codebook colours,
+ * 3D normals, and an optional per-entry metallic/specular mask (0 = matte, 255 = full sheen).
  *   lut       destination LUT (must not be NULL)
  *   rgb       256 ARGB8888 base codebook colours
  *   normals   256 representative codebook normals [x, y, z]
@@ -101,49 +105,58 @@ static inline void hacc_pal_lut_build(hacc_pal_lut_t *lut,
     }
     for (e = 0u; e < HACC_PAL_ENTRIES; ++e) {
         const uint32_t col = rgb[e];
-        const float *n = normals[e];
-        const float facing = shz_clampf(n[2], 0.0f, 1.0f);
-        const float ev = shz_fmaf(-HACC_PAL_ENV_SCALE, n[1], HACC_PAL_ENV_CENTER);
+        const shz_vec3_t raw = shz_vec3_init(normals[e][0], normals[e][1], normals[e][2]);
+        const shz_vec3_t n = shz_vec3_normalize_safe(raw);
+        const float ev = shz_fmaf(-HACC_PAL_ENV_SCALE, n.y, HACC_PAL_ENV_CENTER);
         const uint32_t y = (uint32_t)(shz_clampf(ev, 0.0f, HACC_PAL_UV_MAX) * (float)env_side);
         const uint8_t m_byte = mask ? mask[e] : (uint8_t)HACC_PAL_CHANNEL_MAX;
         const float m_f = (float)m_byte * HACC_PAL_INV_255;
-        const float f_term = shz_fmaf(HACC_PAL_SHEEN_SPEC, facing * facing, HACC_PAL_SHEEN_BASE);
 
         lut->rgb_r[e] = (float)((col >> 16) & HACC_PAL_CHANNEL_MAX);
         lut->rgb_g[e] = (float)((col >> 8) & HACC_PAL_CHANNEL_MAX);
         lut->rgb_b[e] = (float)(col & HACC_PAL_CHANNEL_MAX);
-        lut->facing_scale[e] = HACC_PAL_FACING_SCALE * facing;
-        lut->sheen_scale[e] = env_gain * m_f * f_term;
-        lut->s0_scale[e] = HACC_PAL_ENV_SCALE * n[0];
-        lut->s1_scale[e] = HACC_PAL_ENV_SCALE * n[1];
+        lut->nx[e] = n.x;
+        lut->ny[e] = n.y;
+        lut->nz[e] = n.z;
+        lut->mask_gain[e] = env_gain * m_f;
+        lut->s0_scale[e] = HACC_PAL_ENV_SCALE * n.x;
+        lut->s1_scale[e] = HACC_PAL_ENV_SCALE * n.y;
         lut->ev_row[e] = y * env_side;
         lut->mask[e] = m_byte;
     }
 }
 
-/* Shade one pre-baked PAL8 entry with diffuse lighting and masked environment sheen. */
+/* Shade one PAL8 entry with full 3D (n . light_dir) bump lighting and masked env sheen. */
 static inline uint32_t hacc_pal_shade_entry_(const hacc_pal_lut_t *lut,
                                              uint32_t e,
                                              const hacc_pal_env_cfg_t *env_cfg,
-                                             float k_y,
+                                             shz_vec3_t light_dir,
                                              shz_sincos_t yaw_sc) {
-    const float level = shz_clampf(shz_fmaf(lut->facing_scale[e], k_y, HACC_PAL_AMB_BASE),
+    const shz_vec3_t n = shz_vec3_init(lut->nx[e], lut->ny[e], lut->nz[e]);
+    const float ndl = shz_clampf(shz_vec3_dot(n, light_dir), 0.0f, 1.0f);
+    const float level = shz_clampf(shz_fmaf(HACC_PAL_BUMP_DIFF, ndl, HACC_PAL_AMB_BASE),
                                    0.0f, 1.0f);
     const uint32_t base = hacc_pal_pack_rgb_(lut->rgb_r[e] * level,
                                              lut->rgb_g[e] * level,
                                              lut->rgb_b[e] * level);
-    const float spec = lut->sheen_scale[e];
+    const float mg = lut->mask_gain[e];
     uint32_t sheen = 0u;
 
-    if (spec > 0.0f && env_cfg && env_cfg->env_map && env_cfg->env_side > 0u) {
+    if (mg > 0.0f && env_cfg && env_cfg->env_map && env_cfg->env_side > 0u) {
+        const float spec = mg * shz_fmaf(HACC_PAL_SHEEN_SPEC, ndl * ndl, HACC_PAL_SHEEN_BASE);
+        const float graz = 1.0f - shz_clampf(n.z, 0.0f, 1.0f);
+        const float rim = graz * graz * mg * HACC_PAL_RIM_GAIN;
         const float eu = shz_fmaf(lut->s0_scale[e], yaw_sc.cos,
                                   shz_fmaf(lut->s1_scale[e], yaw_sc.sin, HACC_PAL_ENV_CENTER));
         const uint32_t x = (uint32_t)(shz_clampf(eu, 0.0f, HACC_PAL_UV_MAX)
                                       * (float)env_cfg->env_side);
         const uint32_t env = env_cfg->env_map[lut->ev_row[e] + x];
-        const float er = (float)((env >> 16) & HACC_PAL_CHANNEL_MAX) * (spec * env_cfg->tint_r);
-        const float eg = (float)((env >> 8) & HACC_PAL_CHANNEL_MAX) * (spec * env_cfg->tint_g);
-        const float eb = (float)(env & HACC_PAL_CHANNEL_MAX) * (spec * env_cfg->tint_b);
+        const float er = shz_fmaf((float)((env >> 16) & HACC_PAL_CHANNEL_MAX),
+                                  spec * env_cfg->tint_r, rim * HACC_PAL_RIM_R);
+        const float eg = shz_fmaf((float)((env >> 8) & HACC_PAL_CHANNEL_MAX),
+                                  spec * env_cfg->tint_g, rim * HACC_PAL_RIM_G);
+        const float eb = shz_fmaf((float)(env & HACC_PAL_CHANNEL_MAX),
+                                  spec * env_cfg->tint_b, rim * HACC_PAL_RIM_B);
 
         sheen = hacc_pal_pack_rgb_(er, eg, eb);
     }
@@ -155,22 +168,21 @@ static inline uint32_t hacc_pal_shade_entry_(const hacc_pal_lut_t *lut,
  *   out        receives 256 shaded ARGB8888 entries
  *   lut        pre-baked palette LUT from hacc_pal_lut_build
  *   env_cfg    environment map and tint configuration (NULL disables env sheen)
- *   key_light  object-space key light direction
+ *   light_dir  unit 3D light direction in the codebook normal's space
  *   yaw_sc     shz_sincosf of the object's world yaw angle
  */
 static inline void hacc_pal_shade_entries(uint32_t out[HACC_PAL_ENTRIES],
                                           const hacc_pal_lut_t *lut,
                                           const hacc_pal_env_cfg_t *env_cfg,
-                                          shz_vec3_t key_light,
+                                          shz_vec3_t light_dir,
                                           shz_sincos_t yaw_sc) {
-    const float k_y = HACC_PAL_KEY_Y_BIAS + key_light.y;
     uint32_t e;
 
     if (!out || !lut) {
         return;
     }
     for (e = 0u; e < HACC_PAL_ENTRIES; ++e) {
-        out[e] = hacc_pal_shade_entry_(lut, e, env_cfg, k_y, yaw_sc);
+        out[e] = hacc_pal_shade_entry_(lut, e, env_cfg, light_dir, yaw_sc);
     }
 }
 
@@ -215,17 +227,16 @@ static inline void hacc_pal_hdr_compile(pvr_poly_hdr_t *hdr,
 static inline void hacc_pal_shade_bank(uint32_t bank,
                                        const hacc_pal_lut_t *lut,
                                        const hacc_pal_env_cfg_t *env_cfg,
-                                       shz_vec3_t key_light,
+                                       shz_vec3_t light_dir,
                                        shz_sincos_t yaw_sc) {
     const uint32_t base = (bank & HACC_PAL_BANK_MASK) * HACC_PAL_ENTRIES;
-    const float k_y = HACC_PAL_KEY_Y_BIAS + key_light.y;
     uint32_t e;
 
     if (!lut) {
         return;
     }
     for (e = 0u; e < HACC_PAL_ENTRIES; ++e) {
-        pvr_set_pal_entry(base + e, hacc_pal_shade_entry_(lut, e, env_cfg, k_y, yaw_sc));
+        pvr_set_pal_entry(base + e, hacc_pal_shade_entry_(lut, e, env_cfg, light_dir, yaw_sc));
     }
 }
 #endif
