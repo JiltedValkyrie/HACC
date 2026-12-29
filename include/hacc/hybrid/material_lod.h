@@ -245,4 +245,108 @@ static inline hacc_char_tier_t hacc_char_lod_eval(hacc_char_preset_t preset,
     return hacc_char_lod_eval_ctx(preset, world_radius, focal_px, depth, is_hero, false);
 }
 
+/* Project-agnostic world surface shading layer bitmask flags. */
+#define HACC_WORLD_LAYER_OPAQUE   (1u << 0)
+#define HACC_WORLD_LAYER_BUMP     (1u << 1)
+#define HACC_WORLD_LAYER_METALLIC (1u << 2)
+#define HACC_WORLD_LAYER_RIM      (1u << 3)
+
+/*
+ * Resolve active world shading layers from graphics preset and mip-map band.
+ * The opaque pin (opaque + detail + colour blend) is always retained at every band:
+ *   Fidelity:    MIP0 = OPAQUE|BUMP|METALLIC|RIM, MIP1 = OPAQUE|BUMP|METALLIC,
+ *                MIP2+ = OPAQUE|BUMP
+ *   Balanced:    MIP0 = OPAQUE|BUMP|METALLIC|RIM, MIP1 = OPAQUE|BUMP|METALLIC,
+ *                MIP2 = OPAQUE|BUMP, MIP3+ = OPAQUE
+ *   Performance: MIP0 = OPAQUE|BUMP|METALLIC, MIP1 = OPAQUE|BUMP, MIP2+ = OPAQUE
+ */
+static inline uint32_t hacc_world_lod_select(hacc_char_preset_t preset,
+                                             hacc_mip_band_t band) {
+    if (preset == HACC_CHAR_PRESET_PERFORMANCE) {
+        if (band == HACC_MIP_BAND_0) {
+            return HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP
+                   | HACC_WORLD_LAYER_METALLIC;
+        }
+        if (band == HACC_MIP_BAND_1) {
+            return HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP;
+        }
+        return HACC_WORLD_LAYER_OPAQUE;
+    }
+    if (preset == HACC_CHAR_PRESET_BALANCED) {
+        if (band == HACC_MIP_BAND_0) {
+            return HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP
+                   | HACC_WORLD_LAYER_METALLIC | HACC_WORLD_LAYER_RIM;
+        }
+        if (band == HACC_MIP_BAND_1) {
+            return HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP
+                   | HACC_WORLD_LAYER_METALLIC;
+        }
+        if (band == HACC_MIP_BAND_2) {
+            return HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP;
+        }
+        return HACC_WORLD_LAYER_OPAQUE;
+    }
+    if (band == HACC_MIP_BAND_0) {
+        return HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP
+               | HACC_WORLD_LAYER_METALLIC | HACC_WORLD_LAYER_RIM;
+    }
+    if (band == HACC_MIP_BAND_1) {
+        return HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP
+               | HACC_WORLD_LAYER_METALLIC;
+    }
+    return HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP;
+}
+
+/*
+ * Compute the maximum eye-space depth where the given mip band is still active,
+ * matching hacc_mip_band_select(world_ref_radius, focal_px, depth):
+ *   MIP0 -> (2 * r * focal_px) / HACC_MIP0_PX
+ *   MIP1 -> (2 * r * focal_px) / HACC_MIP1_PX
+ *   MIP2 -> (2 * r * focal_px) / HACC_MIP2_PX
+ *   MIP3+ -> HACC_MIP_MAX_SCREEN_PX (unbounded within scene far plane)
+ */
+static inline float hacc_mip_band_max_depth(float world_ref_radius,
+                                            float focal_px,
+                                            hacc_mip_band_t band) {
+    if (world_ref_radius <= 0.0f || focal_px <= 0.0f) {
+        return 0.0f;
+    }
+    const float num = 2.0f * world_ref_radius * focal_px;
+
+    if (band == HACC_MIP_BAND_0) {
+        return num * (1.0f / HACC_MIP0_PX);
+    }
+    if (band == HACC_MIP_BAND_1) {
+        return num * (1.0f / HACC_MIP1_PX);
+    }
+    if (band == HACC_MIP_BAND_2) {
+        return num * (1.0f / HACC_MIP2_PX);
+    }
+    return HACC_MIP_MAX_SCREEN_PX;
+}
+
+/*
+ * Return the maximum eye-space depth at which a world layer flag remains active
+ * for (preset, world_ref_radius, focal_px). Returns 0.0f when the layer is off
+ * at all bands, or HACC_MIP_MAX_SCREEN_PX when active through MIP3+.
+ */
+static inline float hacc_world_layer_max_depth(hacc_char_preset_t preset,
+                                               uint32_t layer_flag,
+                                               float world_ref_radius,
+                                               float focal_px) {
+    if ((hacc_world_lod_select(preset, HACC_MIP_BAND_3P) & layer_flag) != 0u) {
+        return HACC_MIP_MAX_SCREEN_PX;
+    }
+    if ((hacc_world_lod_select(preset, HACC_MIP_BAND_2) & layer_flag) != 0u) {
+        return hacc_mip_band_max_depth(world_ref_radius, focal_px, HACC_MIP_BAND_2);
+    }
+    if ((hacc_world_lod_select(preset, HACC_MIP_BAND_1) & layer_flag) != 0u) {
+        return hacc_mip_band_max_depth(world_ref_radius, focal_px, HACC_MIP_BAND_1);
+    }
+    if ((hacc_world_lod_select(preset, HACC_MIP_BAND_0) & layer_flag) != 0u) {
+        return hacc_mip_band_max_depth(world_ref_radius, focal_px, HACC_MIP_BAND_0);
+    }
+    return 0.0f;
+}
+
 #endif
