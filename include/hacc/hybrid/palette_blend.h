@@ -220,6 +220,21 @@ static inline void hacc_pal_lut_build(hacc_pal_lut_t *lut,
     }
 }
 
+/* Fast matte-only PAL8 shading (mask == 0, zero env-map / sheen / rim work). */
+static inline uint32_t hacc_pal_shade_matte_entry_(const hacc_pal_lut_t *lut,
+                                                   uint32_t e,
+                                                   float amb_base,
+                                                   float bump_diff,
+                                                   shz_vec3_t light_dir) {
+    const shz_vec3_t n = shz_vec3_init(lut->nx[e], lut->ny[e], lut->nz[e]);
+    const float ndl = shz_clampf(shz_vec3_dot(n, light_dir), 0.0f, 1.0f);
+    const float level = shz_clampf(shz_fmaf(bump_diff, ndl, amb_base), 0.0f, 1.0f);
+
+    return hacc_pal_pack_rgb_(lut->rgb_r[e] * level,
+                              lut->rgb_g[e] * level,
+                              lut->rgb_b[e] * level);
+}
+
 /* Shade one PAL8 entry using pre-hoisted bank context (fast matte exit, zero double casts). */
 static inline uint32_t hacc_pal_shade_entry_ctx_(const hacc_pal_lut_t *lut,
                                                  uint32_t e,
@@ -605,6 +620,75 @@ static inline uint32_t hacc_pal_emit_pair_(uint32_t sq,
     return hacc_pal_emit_vtx_(sq, v1, p1, inv1, sx, neg_sy, cx, cy, zs, o1);
 }
 
+#if defined(__SH4__)
+/* Scheduled SH-4 ASM rigid PAL8 strip emitter (zero spills, overlapped ftrv/fsrra/fipr). */
+static inline uint32_t hacc_pal_turbo_vtx_send_strip_sh4_(const ksma_mesh_vtx_t *vtx,
+                                                          const float (*normals)[4],
+                                                          uint32_t count,
+                                                          const ksma_mesh_view_t *mv,
+                                                          const uint32_t *rim_tbl,
+                                                          shz_vec3_t view_s63,
+                                                          uint32_t sq) {
+    const float vp[8] = {
+        mv->sx, -mv->sy, mv->cx, mv->cy, mv->zs, view_s63.x, view_s63.y, view_s63.z
+    };
+    const float *vp_p = vp;
+    const float *zs_p = &vp[4];
+    const uint32_t c63 = HACC_PAL_RIM_LUT_MASK;
+    uint32_t oargb = 0u;
+
+    asm volatile(
+        "fmov.s @%[vp]+, fr4\n\t"  "fmov.s @%[vp]+, fr5\n\t"
+        "fmov.s @%[vp]+, fr6\n\t"  "fmov.s @%[vp]+, fr7\n\t"
+        "add #4, %[vp]\n\t"
+        "fmov.s @%[vp]+, fr8\n\t"  "fmov.s @%[vp]+, fr9\n\t"
+        "fmov.s @%[vp]+, fr10\n\t" "fldi0 fr11\n"
+        "0:\n\t"
+        "fmov.s @%[vtx]+, fr0\n\t" "fmov.s @%[vtx]+, fr1\n\t"
+        "fmov.s @%[vtx]+, fr2\n\t" "fldi1 fr3\n\t"
+        "ftrv xmtrx, fv0\n\t"
+        "fmov.s @%[nrm]+, fr12\n\t" "fmov.s @%[nrm]+, fr13\n\t"
+        "fmov.s @%[nrm]+, fr14\n\t" "add #4, %[nrm]\n\t"
+        "fldi0 fr15\n\t"           "fipr fv8, fv12\n\t"
+        "fmov fr2, fr3\n\t"        "fmul fr3, fr3\n\t"
+        "fsrra fr3\n\t"            "fabs fr15\n\t"
+        "tst %[rim], %[rim]\n\t"   "bt 2f\n\t"
+        "mov.l @(16,%[vtx]), r0\n\t" "cmp/eq #1, r0\n\t" "bt 2f\n\t"
+        "ftrc fr15, fpul\n\t"      "sts fpul, r0\n\t"
+        "cmp/gt %[c63], r0\n\t"    "bf 1f\n\t"
+        "mov #63, r0\n"
+        "1:\n\t"
+        "shll2 r0\n\t"             "bra 3f\n\t"
+        "mov.l @(r0,%[rim]), %[oa]\n"
+        "2:\n\t"
+        "mov #0, %[oa]\n"
+        "3:\n\t"
+        "fmov fr0, fr12\n\t"       "fmov fr3, fr0\n\t"
+        "fmul fr4, fr12\n\t"       "fmov fr6, fr13\n\t"  "fmac fr0, fr12, fr13\n\t"
+        "fmul fr5, fr1\n\t"        "fmov fr7, fr14\n\t"  "fmac fr0, fr1, fr14\n\t"
+        "fmov.s @%[zsp], fr15\n\t" "fmul fr0, fr15\n\t"
+        "mov #32, r0\n\t"          "xor r0, %[sq]\n\t"
+        "mov.l @(12,%[vtx]), r0\n\t" "mov.l r0, @(0,%[sq])\n\t"
+        "mov.l @(8,%[vtx]), r0\n\t"  "mov.l r0, @(24,%[sq])\n\t"
+        "mov.l %[oa], @(28,%[sq])\n\t"
+        "fmov.s @%[vtx]+, fr1\n\t" "fmov.s @%[vtx]+, fr2\n\t"
+        "add #12, %[vtx]\n\t"      "pref @%[vtx]\n\t"    "pref @%[nrm]\n\t"
+        "mov %[sq], r0\n\t"        "add #24, r0\n\t"
+        "fmov.s fr2, @-r0\n\t"     "fmov.s fr1, @-r0\n\t"
+        "fmov.s fr15, @-r0\n\t"    "fmov.s fr14, @-r0\n\t"
+        "fmov.s fr13, @-r0\n\t"    "pref @%[sq]\n\t"
+        "dt %[cnt]\n\t"            "bf 0b\n"
+        : [vtx] "+&r" (vtx), [nrm] "+&r" (normals), [cnt] "+&r" (count),
+          [sq] "+&r" (sq), [vp] "+&r" (vp_p), [oa] "=&r" (oargb)
+        : [rim] "r" (rim_tbl), [zsp] "r" (zs_p), [c63] "r" (c63), "m" (vp)
+        : "r0", "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "fr7",
+          "fr8", "fr9", "fr10", "fr11", "fr12", "fr13", "fr14", "fr15",
+          "fpul", "t", "memory"
+    );
+    return sq;
+}
+#endif
+
 static inline uint32_t hacc_pal_turbo_vtx_send_strip(const ksma_mesh_vtx_t *vtx,
                                                      const float (*normals)[4],
                                                      uint32_t count,
@@ -614,7 +698,6 @@ static inline uint32_t hacc_pal_turbo_vtx_send_strip(const ksma_mesh_vtx_t *vtx,
                                                      shz_vec3_t view_s63,
                                                      uint32_t sq) {
     const uint32_t *rim_tbl = rim_lut ? rim_lut->entries : NULL;
-    uint32_t k = 0u;
 
     if (!vtx || !normals || !mv || count == 0u) {
         return sq;
@@ -622,11 +705,15 @@ static inline uint32_t hacc_pal_turbo_vtx_send_strip(const ksma_mesh_vtx_t *vtx,
     if (hdr) {
         sq = ksma_sqsend_hdr(sq, hdr);
     }
+#if defined(__SH4__)
+    return hacc_pal_turbo_vtx_send_strip_sh4_(vtx, normals, count, mv, rim_tbl, view_s63, sq);
+#else
     const float sx = mv->sx;
     const float neg_sy = -mv->sy;
     const float cx = mv->cx;
     const float cy = mv->cy;
     const float zs = mv->zs;
+    uint32_t k = 0u;
     for (; k + 1u < count; k += 2u) {
         if (k + 3u < count) {
             SHZ_PREFETCH(&vtx[k + 2u]);
@@ -644,6 +731,7 @@ static inline uint32_t hacc_pal_turbo_vtx_send_strip(const ksma_mesh_vtx_t *vtx,
                                 sx, neg_sy, cx, cy, zs, o0);
     }
     return sq;
+#endif
 }
 
 /*
@@ -745,11 +833,15 @@ static inline void hacc_pal_shade_bank_split(uint32_t bank,
     hacc_pal_shade_ctx_init_(&metal_ctx, env_cfg, metal_tune);
     hacc_pal_shade_ctx_init_(&matte_ctx, env_cfg, matte_tune);
     for (e = 0u; e < HACC_PAL_ENTRIES; ++e) {
-        const hacc_pal_shade_ctx_t *et = (lut->mask[e] == 0u) ? &matte_ctx : &metal_ctx;
-
         hacc_pal_lut_prefetch_next_(lut, e);
-        pvr_set_pal_entry(base + e,
-                          hacc_pal_shade_entry_ctx_(lut, e, et, light_dir, yaw_sc));
+        if (lut->mask[e] == 0u) {
+            pvr_set_pal_entry(base + e,
+                              hacc_pal_shade_matte_entry_(lut, e, matte_ctx.amb_base,
+                                                          matte_ctx.bump_diff, light_dir));
+        } else {
+            pvr_set_pal_entry(base + e,
+                              hacc_pal_shade_entry_ctx_(lut, e, &metal_ctx, light_dir, yaw_sc));
+        }
     }
 }
 
