@@ -557,26 +557,54 @@ static inline uint32_t hacc_pal_rim_fast_(const uint32_t *rim_tbl,
     return rim_tbl[idx];
 }
 
-/* Emit one already-transformed PAL TURBO VTX vertex directly to the store queue. */
+/* Emit one already-transformed PAL TURBO VTX vertex using hoisted view scalars. */
 static inline uint32_t hacc_pal_emit_vtx_(uint32_t sq,
                                           const ksma_mesh_vtx_t *v,
                                           shz_vec3_t p,
                                           float inv,
-                                          const ksma_mesh_view_t *mv,
+                                          float sx,
+                                          float neg_sy,
+                                          float cx,
+                                          float cy,
+                                          float zs,
                                           uint32_t oargb) {
     return ksma_sqsend_vtx_oargb(sq, v->cmd,
-                                 shz_fmaf(p.x * mv->sx, inv, mv->cx),
-                                 shz_fmaf(p.y * (-mv->sy), inv, mv->cy),
-                                 inv * mv->zs, v->u, v->v, v->argb, oargb);
+                                 shz_fmaf(p.x * sx, inv, cx),
+                                 shz_fmaf(p.y * neg_sy, inv, cy),
+                                 inv * zs, v->u, v->v, v->argb, oargb);
 }
 
 /*
  * PAL TURBO VTX (strip-order rigid bone): transform each vertex in vtx[0..count-1] by
  * XMTRX, sample the 64-entry Fresnel rim LUT with bone-local view_s63, and emit directly
  * to the store queues via ksma_sqsend_vtx_oargb in a single fused pass.
- * Software-pipelines 2 vertices per iteration to hide ftrv -> fsrra latency.
+ * Software-pipelines 2 vertices per iteration with hoisted view scalars to avoid SQ-alias reloads.
  * Expects mesh classified KSMA_MESH_FAST (all vertices strictly in front of near_z).
  */
+/* Software-pipelined 2-vertex transform, rim lookup, and SQ submit step. */
+static inline uint32_t hacc_pal_emit_pair_(uint32_t sq,
+                                           const ksma_mesh_vtx_t *v0,
+                                           const ksma_mesh_vtx_t *v1,
+                                           const float *n0,
+                                           const float *n1,
+                                           const uint32_t *rim_tbl,
+                                           shz_vec3_t view_s63,
+                                           float sx,
+                                           float neg_sy,
+                                           float cx,
+                                           float cy,
+                                           float zs) {
+    const shz_vec3_t p0 = shz_xmtrx_transform_point3(shz_vec3_init(v0->x, v0->y, v0->z));
+    const shz_vec3_t p1 = shz_xmtrx_transform_point3(shz_vec3_init(v1->x, v1->y, v1->z));
+    const float inv0 = shz_invf_fsrra(p0.z);
+    const uint32_t o0 = hacc_pal_rim_fast_(rim_tbl, v0->spare, n0, view_s63);
+    const float inv1 = shz_invf_fsrra(p1.z);
+    const uint32_t o1 = hacc_pal_rim_fast_(rim_tbl, v1->spare, n1, view_s63);
+
+    sq = hacc_pal_emit_vtx_(sq, v0, p0, inv0, sx, neg_sy, cx, cy, zs, o0);
+    return hacc_pal_emit_vtx_(sq, v1, p1, inv1, sx, neg_sy, cx, cy, zs, o1);
+}
+
 static inline uint32_t hacc_pal_turbo_vtx_send_strip(const ksma_mesh_vtx_t *vtx,
                                                      const float (*normals)[4],
                                                      uint32_t count,
@@ -594,36 +622,26 @@ static inline uint32_t hacc_pal_turbo_vtx_send_strip(const ksma_mesh_vtx_t *vtx,
     if (hdr) {
         sq = ksma_sqsend_hdr(sq, hdr);
     }
+    const float sx = mv->sx;
+    const float neg_sy = -mv->sy;
+    const float cx = mv->cx;
+    const float cy = mv->cy;
+    const float zs = mv->zs;
     for (; k + 1u < count; k += 2u) {
-        shz_vec3_t p0;
-        shz_vec3_t p1;
-        float inv0;
-        float inv1;
-        uint32_t o0;
-        uint32_t o1;
-
         if (k + 3u < count) {
             SHZ_PREFETCH(&vtx[k + 2u]);
             SHZ_PREFETCH(&vtx[k + 3u]);
             SHZ_PREFETCH(&normals[k + 2u]);
         }
-        p0 = shz_xmtrx_transform_point3(shz_vec3_init(vtx[k].x, vtx[k].y, vtx[k].z));
-        p1 = shz_xmtrx_transform_point3(
-            shz_vec3_init(vtx[k + 1u].x, vtx[k + 1u].y, vtx[k + 1u].z));
-        inv0 = shz_invf_fsrra(p0.z);
-        o0 = hacc_pal_rim_fast_(rim_tbl, vtx[k].spare, normals[k], view_s63);
-        inv1 = shz_invf_fsrra(p1.z);
-        o1 = hacc_pal_rim_fast_(rim_tbl, vtx[k + 1u].spare, normals[k + 1u], view_s63);
-        sq = hacc_pal_emit_vtx_(sq, &vtx[k], p0, inv0, mv, o0);
-        sq = hacc_pal_emit_vtx_(sq, &vtx[k + 1u], p1, inv1, mv, o1);
+        sq = hacc_pal_emit_pair_(sq, &vtx[k], &vtx[k + 1u], normals[k], normals[k + 1u],
+                                 rim_tbl, view_s63, sx, neg_sy, cx, cy, zs);
     }
     if (k < count) {
         const shz_vec3_t p0 = shz_xmtrx_transform_point3(
             shz_vec3_init(vtx[k].x, vtx[k].y, vtx[k].z));
-        const float inv0 = shz_invf_fsrra(p0.z);
         const uint32_t o0 = hacc_pal_rim_fast_(rim_tbl, vtx[k].spare, normals[k], view_s63);
-
-        sq = hacc_pal_emit_vtx_(sq, &vtx[k], p0, inv0, mv, o0);
+        sq = hacc_pal_emit_vtx_(sq, &vtx[k], p0, shz_invf_fsrra(p0.z),
+                                sx, neg_sy, cx, cy, zs, o0);
     }
     return sq;
 }

@@ -100,7 +100,7 @@ static inline hacc_bump_frame_t hacc_bump_frame_make(shz_vec3_t u_axis,
 
 /* A weight from 0 to 255 as the byte the word stores, rounded to the nearest. */
 static inline uint8_t hacc_bump_light_byte_(float k) {
-    return (uint8_t)(k + HACC_BUMP_LIGHT_ROUND);
+    return (uint8_t)(int32_t)(k + HACC_BUMP_LIGHT_ROUND);
 }
 
 /*
@@ -117,9 +117,12 @@ static inline uint32_t hacc_bump_light_word_(const hacc_bump_frame_t *f,
                                              float k23) {
     const shz_vec3_t l = shz_vec3_dot3(dir, f->u, f->v, f->n);
     const float sin_e = shz_clampf(l.z, 0.0f, 1.0f);
-    const float cos_e = shz_clampf(shz_vec2_magnitude(shz_vec2_init(l.x, l.y)), 0.0f, 1.0f);
+    const float xy2 = l.x * l.x + l.y * l.y;
+    const float cos_e = (xy2 > 1e-12f)
+        ? shz_fminf(xy2 * shz_inv_sqrtf_fsrra(xy2), 1.0f) : 0.0f;
     const float q_steps = shz_atan2f(l.y, l.x) * HACC_BUMP_LIGHT_Q_PER_RADIAN;
-    const uint32_t q = (uint32_t)(q_steps + HACC_BUMP_LIGHT_Q_BIAS) & HACC_BUMP_LIGHT_Q_MASK;
+    const uint32_t q = (uint32_t)(int32_t)(q_steps + HACC_BUMP_LIGHT_Q_BIAS)
+                       & HACC_BUMP_LIGHT_Q_MASK;
 
     return hacc_bump_pack_oargb(hacc_bump_light_byte_(k1),
                                 hacc_bump_light_byte_(k23 * sin_e),
