@@ -362,6 +362,82 @@ static uint32_t test_mip_band_and_char_presets(void) {
     return errs;
 }
 
+static uint32_t test_world_lod_presets(void) {
+    const uint32_t all4 = HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP
+                          | HACC_WORLD_LAYER_METALLIC | HACC_WORLD_LAYER_RIM;
+    const uint32_t obm = HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP
+                         | HACC_WORLD_LAYER_METALLIC;
+    const uint32_t ob = HACC_WORLD_LAYER_OPAQUE | HACC_WORLD_LAYER_BUMP;
+    const uint32_t op = HACC_WORLD_LAYER_OPAQUE;
+    const float ref_r = 0.75f;
+    const float focal = 457.0f;
+    const float d0 = hacc_mip_band_max_depth(ref_r, focal, HACC_MIP_BAND_0);
+    const float d1 = hacc_mip_band_max_depth(ref_r, focal, HACC_MIP_BAND_1);
+    const float d2 = hacc_mip_band_max_depth(ref_r, focal, HACC_MIP_BAND_2);
+    uint32_t errs = 0u;
+
+    /* Fidelity: MIP0=all4, MIP1=OBM, MIP2+=OB. */
+    if (hacc_world_lod_select(HACC_CHAR_PRESET_FIDELITY, HACC_MIP_BAND_0) != all4 ||
+        hacc_world_lod_select(HACC_CHAR_PRESET_FIDELITY, HACC_MIP_BAND_1) != obm ||
+        hacc_world_lod_select(HACC_CHAR_PRESET_FIDELITY, HACC_MIP_BAND_2) != ob ||
+        hacc_world_lod_select(HACC_CHAR_PRESET_FIDELITY, HACC_MIP_BAND_3P) != ob) {
+        printf("FAIL Fidelity world LOD matrix\n");
+        errs++;
+    }
+    /* Balanced: MIP0=all4, MIP1=OBM, MIP2=OB, MIP3+=OP. */
+    if (hacc_world_lod_select(HACC_CHAR_PRESET_BALANCED, HACC_MIP_BAND_0) != all4 ||
+        hacc_world_lod_select(HACC_CHAR_PRESET_BALANCED, HACC_MIP_BAND_1) != obm ||
+        hacc_world_lod_select(HACC_CHAR_PRESET_BALANCED, HACC_MIP_BAND_2) != ob ||
+        hacc_world_lod_select(HACC_CHAR_PRESET_BALANCED, HACC_MIP_BAND_3P) != op) {
+        printf("FAIL Balanced world LOD matrix\n");
+        errs++;
+    }
+    /* Performance: MIP0=OBM, MIP1=OB, MIP2+=OP. */
+    if (hacc_world_lod_select(HACC_CHAR_PRESET_PERFORMANCE, HACC_MIP_BAND_0) != obm ||
+        hacc_world_lod_select(HACC_CHAR_PRESET_PERFORMANCE, HACC_MIP_BAND_1) != ob ||
+        hacc_world_lod_select(HACC_CHAR_PRESET_PERFORMANCE, HACC_MIP_BAND_2) != op ||
+        hacc_world_lod_select(HACC_CHAR_PRESET_PERFORMANCE, HACC_MIP_BAND_3P) != op) {
+        printf("FAIL Performance world LOD matrix\n");
+        errs++;
+    }
+    if (shz_fabsf(d1 - 2.0f * d0) > 1e-3f || shz_fabsf(d2 - 4.0f * d0) > 1e-3f ||
+        hacc_mip_band_max_depth(0.0f, focal, HACC_MIP_BAND_0) != 0.0f ||
+        hacc_mip_band_max_depth(ref_r, 0.0f, HACC_MIP_BAND_0) != 0.0f ||
+        hacc_mip_band_max_depth(ref_r, focal, HACC_MIP_BAND_3P) != HACC_MIP_MAX_SCREEN_PX) {
+        printf("FAIL hacc_mip_band_max_depth scaling or edge cases\n");
+        errs++;
+    }
+    const float p_rim = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_PERFORMANCE, HACC_WORLD_LAYER_RIM, ref_r, focal);
+    const float p_met = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_PERFORMANCE, HACC_WORLD_LAYER_METALLIC, ref_r, focal);
+    const float p_bmp = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_PERFORMANCE, HACC_WORLD_LAYER_BUMP, ref_r, focal);
+    const float p_op = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_PERFORMANCE, HACC_WORLD_LAYER_OPAQUE, ref_r, focal);
+    const float b_rim = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_BALANCED, HACC_WORLD_LAYER_RIM, ref_r, focal);
+    const float b_met = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_BALANCED, HACC_WORLD_LAYER_METALLIC, ref_r, focal);
+    const float b_bmp = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_BALANCED, HACC_WORLD_LAYER_BUMP, ref_r, focal);
+    const float f_rim = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_FIDELITY, HACC_WORLD_LAYER_RIM, ref_r, focal);
+    const float f_met = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_FIDELITY, HACC_WORLD_LAYER_METALLIC, ref_r, focal);
+    const float f_bmp = hacc_world_layer_max_depth(
+        HACC_CHAR_PRESET_FIDELITY, HACC_WORLD_LAYER_BUMP, ref_r, focal);
+    if (p_rim != 0.0f || shz_fabsf(p_met - d0) > 1e-3f || shz_fabsf(p_bmp - d1) > 1e-3f ||
+        p_op != HACC_MIP_MAX_SCREEN_PX || shz_fabsf(b_rim - d0) > 1e-3f ||
+        shz_fabsf(b_met - d1) > 1e-3f || shz_fabsf(b_bmp - d2) > 1e-3f ||
+        shz_fabsf(f_rim - d0) > 1e-3f || shz_fabsf(f_met - d1) > 1e-3f ||
+        f_bmp != HACC_MIP_MAX_SCREEN_PX) {
+        printf("FAIL hacc_world_layer_max_depth preset cutoffs\n");
+        errs++;
+    }
+    return errs;
+}
+
 int main(void) {
     uint32_t errs = 0u;
 
@@ -371,6 +447,7 @@ int main(void) {
     errs += test_fused_blend();
     errs += test_palette_turbo_rim_and_tune();
     errs += test_mip_band_and_char_presets();
+    errs += test_world_lod_presets();
     if (errs == 0u) {
         printf("test_hacc_material_blend: PASS\n");
         return 0;
