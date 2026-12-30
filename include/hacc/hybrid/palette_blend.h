@@ -127,11 +127,52 @@ typedef struct hacc_pal_lut {
 
 /* Clamp a float colour channel to 0..255 and pack an opaque ARGB8888 word. */
 static inline uint32_t hacc_pal_pack_rgb_(float r, float g, float b) {
-    const uint32_t cr = (uint32_t)shz_clampf(r, 0.0f, 255.0f);
-    const uint32_t cg = (uint32_t)shz_clampf(g, 0.0f, 255.0f);
-    const uint32_t cb = (uint32_t)shz_clampf(b, 0.0f, 255.0f);
+    const uint32_t cr = (uint32_t)(int32_t)shz_clampf(r, 0.0f, 255.0f);
+    const uint32_t cg = (uint32_t)(int32_t)shz_clampf(g, 0.0f, 255.0f);
+    const uint32_t cb = (uint32_t)(int32_t)shz_clampf(b, 0.0f, 255.0f);
 
     return HACC_PAL_ALPHA_OPAQUE | (cr << 16) | (cg << 8) | cb;
+}
+
+/* Precomputed scalar environment and rim parameters hoisted outside the 256-entry loop. */
+typedef struct hacc_pal_shade_ctx_ {
+    const uint32_t *env_map;
+    float env_side_f;
+    float amb_base;
+    float bump_diff;
+    float env_gain_r;
+    float env_gain_g;
+    float env_gain_b;
+    float rim_r;
+    float rim_g;
+    float rim_b;
+} hacc_pal_shade_ctx_t;
+
+/* Build hoisted per-bank shading scalars from env_cfg and tune once before the 256-entry loop. */
+static inline void hacc_pal_shade_ctx_init_(hacc_pal_shade_ctx_t *ctx,
+                                            const hacc_pal_env_cfg_t *env_cfg,
+                                            const hacc_pal_tune_t *tune) {
+    ctx->amb_base = tune->amb_base;
+    ctx->bump_diff = tune->bump_diff;
+    if (env_cfg && env_cfg->env_map && env_cfg->env_side > 0u) {
+        ctx->env_map = env_cfg->env_map;
+        ctx->env_side_f = (float)(int32_t)env_cfg->env_side;
+        ctx->env_gain_r = tune->env_gain_scale * env_cfg->tint_r;
+        ctx->env_gain_g = tune->env_gain_scale * env_cfg->tint_g;
+        ctx->env_gain_b = tune->env_gain_scale * env_cfg->tint_b;
+        ctx->rim_r = tune->rim_gain * tune->rim_r;
+        ctx->rim_g = tune->rim_gain * tune->rim_g;
+        ctx->rim_b = tune->rim_gain * tune->rim_b;
+    } else {
+        ctx->env_map = NULL;
+        ctx->env_side_f = 0.0f;
+        ctx->env_gain_r = 0.0f;
+        ctx->env_gain_g = 0.0f;
+        ctx->env_gain_b = 0.0f;
+        ctx->rim_r = 0.0f;
+        ctx->rim_g = 0.0f;
+        ctx->rim_b = 0.0f;
+    }
 }
 
 /*
@@ -150,6 +191,7 @@ static inline void hacc_pal_lut_build(hacc_pal_lut_t *lut,
                                       const uint8_t mask[HACC_PAL_ENTRIES],
                                       float env_gain,
                                       uint32_t env_side) {
+    const float side_f = (float)(int32_t)env_side;
     uint32_t e;
 
     if (!lut || !rgb || !normals) {
@@ -160,13 +202,13 @@ static inline void hacc_pal_lut_build(hacc_pal_lut_t *lut,
         const shz_vec3_t raw = shz_vec3_init(normals[e][0], normals[e][1], normals[e][2]);
         const shz_vec3_t n = shz_vec3_normalize_safe(raw);
         const float ev = shz_fmaf(-HACC_PAL_ENV_SCALE, n.y, HACC_PAL_ENV_CENTER);
-        const uint32_t y = (uint32_t)(shz_clampf(ev, 0.0f, HACC_PAL_UV_MAX) * (float)env_side);
+        const uint32_t y = (uint32_t)(int32_t)(shz_clampf(ev, 0.0f, HACC_PAL_UV_MAX) * side_f);
         const uint8_t m_byte = mask ? mask[e] : (uint8_t)HACC_PAL_CHANNEL_MAX;
-        const float m_f = (float)m_byte * HACC_PAL_INV_255;
+        const float m_f = (float)(int32_t)m_byte * HACC_PAL_INV_255;
 
-        lut->rgb_r[e] = (float)((col >> 16) & HACC_PAL_CHANNEL_MAX);
-        lut->rgb_g[e] = (float)((col >> 8) & HACC_PAL_CHANNEL_MAX);
-        lut->rgb_b[e] = (float)(col & HACC_PAL_CHANNEL_MAX);
+        lut->rgb_r[e] = (float)(int32_t)((col >> 16) & HACC_PAL_CHANNEL_MAX);
+        lut->rgb_g[e] = (float)(int32_t)((col >> 8) & HACC_PAL_CHANNEL_MAX);
+        lut->rgb_b[e] = (float)(int32_t)(col & HACC_PAL_CHANNEL_MAX);
         lut->nx[e] = n.x;
         lut->ny[e] = n.y;
         lut->nz[e] = n.z;
@@ -178,6 +220,48 @@ static inline void hacc_pal_lut_build(hacc_pal_lut_t *lut,
     }
 }
 
+/* Shade one PAL8 entry using pre-hoisted bank context (fast matte exit, zero double casts). */
+static inline uint32_t hacc_pal_shade_entry_ctx_(const hacc_pal_lut_t *lut,
+                                                 uint32_t e,
+                                                 const hacc_pal_shade_ctx_t *ctx,
+                                                 shz_vec3_t light_dir,
+                                                 shz_sincos_t yaw_sc) {
+    const shz_vec3_t n = shz_vec3_init(lut->nx[e], lut->ny[e], lut->nz[e]);
+    const float ndl = shz_clampf(shz_vec3_dot(n, light_dir), 0.0f, 1.0f);
+    const float level = shz_clampf(shz_fmaf(ctx->bump_diff, ndl, ctx->amb_base), 0.0f, 1.0f);
+    const uint32_t base = hacc_pal_pack_rgb_(lut->rgb_r[e] * level,
+                                             lut->rgb_g[e] * level,
+                                             lut->rgb_b[e] * level);
+    const float mg = lut->mask_gain[e];
+    float spec_mg;
+    float graz;
+    float rim_mg;
+    float eu;
+    uint32_t x;
+    uint32_t env;
+    float er;
+    float eg;
+    float eb;
+
+    if (mg <= 0.0f || !ctx->env_map) {
+        return base;
+    }
+    spec_mg = mg * shz_fmaf(HACC_PAL_SHEEN_SPEC, ndl * ndl, HACC_PAL_SHEEN_BASE);
+    graz = 1.0f - shz_clampf(n.z, 0.0f, 1.0f);
+    rim_mg = graz * graz * mg;
+    eu = shz_fmaf(lut->s0_scale[e], yaw_sc.cos,
+                  shz_fmaf(lut->s1_scale[e], yaw_sc.sin, HACC_PAL_ENV_CENTER));
+    x = (uint32_t)(int32_t)(shz_clampf(eu, 0.0f, HACC_PAL_UV_MAX) * ctx->env_side_f);
+    env = ctx->env_map[lut->ev_row[e] + x];
+    er = shz_fmaf((float)(int32_t)((env >> 16) & HACC_PAL_CHANNEL_MAX),
+                  spec_mg * ctx->env_gain_r, rim_mg * ctx->rim_r);
+    eg = shz_fmaf((float)(int32_t)((env >> 8) & HACC_PAL_CHANNEL_MAX),
+                  spec_mg * ctx->env_gain_g, rim_mg * ctx->rim_g);
+    eb = shz_fmaf((float)(int32_t)(env & HACC_PAL_CHANNEL_MAX),
+                  spec_mg * ctx->env_gain_b, rim_mg * ctx->rim_b);
+    return ksma_colour_rgb_add(base, hacc_pal_pack_rgb_(er, eg, eb));
+}
+
 /* Shade one PAL8 entry with tunable 3D bump, metallic sheen, and bevel rim. */
 static inline uint32_t hacc_pal_shade_entry_tuned_(const hacc_pal_lut_t *lut,
                                                    uint32_t e,
@@ -185,36 +269,25 @@ static inline uint32_t hacc_pal_shade_entry_tuned_(const hacc_pal_lut_t *lut,
                                                    const hacc_pal_tune_t *tune,
                                                    shz_vec3_t light_dir,
                                                    shz_sincos_t yaw_sc) {
-    const shz_vec3_t n = shz_vec3_init(lut->nx[e], lut->ny[e], lut->nz[e]);
-    const float ndl = shz_clampf(shz_vec3_dot(n, light_dir), 0.0f, 1.0f);
-    const float level = shz_clampf(shz_fmaf(tune->bump_diff, ndl, tune->amb_base),
-                                   0.0f, 1.0f);
-    const uint32_t base = hacc_pal_pack_rgb_(lut->rgb_r[e] * level,
-                                             lut->rgb_g[e] * level,
-                                             lut->rgb_b[e] * level);
-    const float mg = lut->mask_gain[e];
-    uint32_t sheen = 0u;
+    hacc_pal_shade_ctx_t ctx;
 
-    if (mg > 0.0f && env_cfg && env_cfg->env_map && env_cfg->env_side > 0u) {
-        const float spec = mg * tune->env_gain_scale
-                           * shz_fmaf(HACC_PAL_SHEEN_SPEC, ndl * ndl, HACC_PAL_SHEEN_BASE);
-        const float graz = 1.0f - shz_clampf(n.z, 0.0f, 1.0f);
-        const float rim = graz * graz * mg * tune->rim_gain;
-        const float eu = shz_fmaf(lut->s0_scale[e], yaw_sc.cos,
-                                  shz_fmaf(lut->s1_scale[e], yaw_sc.sin, HACC_PAL_ENV_CENTER));
-        const uint32_t x = (uint32_t)(shz_clampf(eu, 0.0f, HACC_PAL_UV_MAX)
-                                      * (float)env_cfg->env_side);
-        const uint32_t env = env_cfg->env_map[lut->ev_row[e] + x];
-        const float er = shz_fmaf((float)((env >> 16) & HACC_PAL_CHANNEL_MAX),
-                                  spec * env_cfg->tint_r, rim * tune->rim_r);
-        const float eg = shz_fmaf((float)((env >> 8) & HACC_PAL_CHANNEL_MAX),
-                                  spec * env_cfg->tint_g, rim * tune->rim_g);
-        const float eb = shz_fmaf((float)(env & HACC_PAL_CHANNEL_MAX),
-                                  spec * env_cfg->tint_b, rim * tune->rim_b);
+    hacc_pal_shade_ctx_init_(&ctx, env_cfg, tune);
+    return hacc_pal_shade_entry_ctx_(lut, e, &ctx, light_dir, yaw_sc);
+}
 
-        sheen = hacc_pal_pack_rgb_(er, eg, eb);
+/* Prefetch the next 8-entry (32-byte) cache line slice of hacc_pal_lut_t. */
+static inline void hacc_pal_lut_prefetch_next_(const hacc_pal_lut_t *lut, uint32_t e) {
+    const uint32_t next = e + 8u;
+
+    if ((e & 7u) == 0u && next < HACC_PAL_ENTRIES) {
+        SHZ_PREFETCH(&lut->rgb_r[next]);
+        SHZ_PREFETCH(&lut->rgb_g[next]);
+        SHZ_PREFETCH(&lut->rgb_b[next]);
+        SHZ_PREFETCH(&lut->nx[next]);
+        SHZ_PREFETCH(&lut->ny[next]);
+        SHZ_PREFETCH(&lut->nz[next]);
+        SHZ_PREFETCH(&lut->mask_gain[next]);
     }
-    return ksma_colour_rgb_add(base, sheen);
 }
 
 /* Shade one PAL8 entry with default 3D (n . light_dir) bump lighting and masked env sheen. */
@@ -263,13 +336,16 @@ static inline void hacc_pal_shade_entries_tuned(uint32_t out[HACC_PAL_ENTRIES],
                                                 const hacc_pal_tune_t *tune,
                                                 shz_vec3_t light_dir,
                                                 shz_sincos_t yaw_sc) {
+    hacc_pal_shade_ctx_t ctx;
     uint32_t e;
 
     if (!out || !lut || !tune) {
         return;
     }
+    hacc_pal_shade_ctx_init_(&ctx, env_cfg, tune);
     for (e = 0u; e < HACC_PAL_ENTRIES; ++e) {
-        out[e] = hacc_pal_shade_entry_tuned_(lut, e, env_cfg, tune, light_dir, yaw_sc);
+        hacc_pal_lut_prefetch_next_(lut, e);
+        out[e] = hacc_pal_shade_entry_ctx_(lut, e, &ctx, light_dir, yaw_sc);
     }
 }
 
@@ -284,15 +360,20 @@ static inline void hacc_pal_shade_entries_split(uint32_t out[HACC_PAL_ENTRIES],
                                                 const hacc_pal_tune_t *matte_tune,
                                                 shz_vec3_t light_dir,
                                                 shz_sincos_t yaw_sc) {
+    hacc_pal_shade_ctx_t metal_ctx;
+    hacc_pal_shade_ctx_t matte_ctx;
     uint32_t e;
 
     if (!out || !lut || !metal_tune || !matte_tune) {
         return;
     }
+    hacc_pal_shade_ctx_init_(&metal_ctx, env_cfg, metal_tune);
+    hacc_pal_shade_ctx_init_(&matte_ctx, env_cfg, matte_tune);
     for (e = 0u; e < HACC_PAL_ENTRIES; ++e) {
-        const hacc_pal_tune_t *et = (lut->mask[e] == 0u) ? matte_tune : metal_tune;
+        const hacc_pal_shade_ctx_t *et = (lut->mask[e] == 0u) ? &matte_ctx : &metal_ctx;
 
-        out[e] = hacc_pal_shade_entry_tuned_(lut, e, env_cfg, et, light_dir, yaw_sc);
+        hacc_pal_lut_prefetch_next_(lut, e);
+        out[e] = hacc_pal_shade_entry_ctx_(lut, e, et, light_dir, yaw_sc);
     }
 }
 
@@ -316,7 +397,7 @@ static inline void hacc_pal_rim_lut_build(hacc_pal_rim_lut_t *lut,
     g_max = tune->rim_g * gain;
     b_max = tune->rim_b * gain;
     for (i = 0u; i < HACC_PAL_RIM_LUT_SIZE; ++i) {
-        const float ndv = (float)i * HACC_PAL_RIM_LUT_INV;
+        const float ndv = (float)(int32_t)i * HACC_PAL_RIM_LUT_INV;
         const float fres = 1.0f - ndv;
         const float rim = fres * fres * fres;
 
@@ -337,7 +418,7 @@ static inline uint32_t hacc_pal_rim_sample_f32(const hacc_pal_rim_lut_t *lut,
     if (!lut) {
         return 0u;
     }
-    idx = (uint32_t)shz_fabsf(shz_vec3_dot(normal, view_s63));
+    idx = (uint32_t)(int32_t)shz_fabsf(shz_vec3_dot(normal, view_s63));
     if (idx > HACC_PAL_RIM_LUT_MASK) {
         idx = HACC_PAL_RIM_LUT_MASK;
     }
@@ -362,7 +443,7 @@ static inline uint32_t hacc_pal_rim_sample_s8(const hacc_pal_rim_lut_t *lut,
         return 0u;
     }
     n = shz_vec3_init((float)nx, (float)ny, (float)nz);
-    idx = (uint32_t)shz_fabsf(shz_vec3_dot(n, view_s63_inv127));
+    idx = (uint32_t)(int32_t)shz_fabsf(shz_vec3_dot(n, view_s63_inv127));
     if (idx > HACC_PAL_RIM_LUT_MASK) {
         idx = HACC_PAL_RIM_LUT_MASK;
     }
@@ -458,10 +539,42 @@ static inline void hacc_pal_turbo_lut_send(const ksma_mesh_t *mesh,
     ksma_mesh_send(mesh, mv, sq_addr);
 }
 
+/* Fast inner-loop Fresnel rim LUT lookup using hoisted table pointer and view scalars. */
+static inline uint32_t hacc_pal_rim_fast_(const uint32_t *rim_tbl,
+                                          uint32_t spare,
+                                          const float n[4],
+                                          shz_vec3_t view_s63) {
+    uint32_t idx;
+
+    if (!rim_tbl || spare == HACC_PAL_VTX_MATTE) {
+        return 0u;
+    }
+    idx = (uint32_t)(int32_t)shz_fabsf(
+        shz_vec3_dot(shz_vec3_init(n[0], n[1], n[2]), view_s63));
+    if (idx > HACC_PAL_RIM_LUT_MASK) {
+        idx = HACC_PAL_RIM_LUT_MASK;
+    }
+    return rim_tbl[idx];
+}
+
+/* Emit one already-transformed PAL TURBO VTX vertex directly to the store queue. */
+static inline uint32_t hacc_pal_emit_vtx_(uint32_t sq,
+                                          const ksma_mesh_vtx_t *v,
+                                          shz_vec3_t p,
+                                          float inv,
+                                          const ksma_mesh_view_t *mv,
+                                          uint32_t oargb) {
+    return ksma_sqsend_vtx_oargb(sq, v->cmd,
+                                 shz_fmaf(p.x * mv->sx, inv, mv->cx),
+                                 shz_fmaf(p.y * (-mv->sy), inv, mv->cy),
+                                 inv * mv->zs, v->u, v->v, v->argb, oargb);
+}
+
 /*
  * PAL TURBO VTX (strip-order rigid bone): transform each vertex in vtx[0..count-1] by
  * XMTRX, sample the 64-entry Fresnel rim LUT with bone-local view_s63, and emit directly
  * to the store queues via ksma_sqsend_vtx_oargb in a single fused pass.
+ * Software-pipelines 2 vertices per iteration to hide ftrv -> fsrra latency.
  * Expects mesh classified KSMA_MESH_FAST (all vertices strictly in front of near_z).
  */
 static inline uint32_t hacc_pal_turbo_vtx_send_strip(const ksma_mesh_vtx_t *vtx,
@@ -472,12 +585,8 @@ static inline uint32_t hacc_pal_turbo_vtx_send_strip(const ksma_mesh_vtx_t *vtx,
                                                      const hacc_pal_rim_lut_t *rim_lut,
                                                      shz_vec3_t view_s63,
                                                      uint32_t sq) {
-    float sx;
-    float neg_sy;
-    float cx;
-    float cy;
-    float zs;
-    uint32_t k;
+    const uint32_t *rim_tbl = rim_lut ? rim_lut->entries : NULL;
+    uint32_t k = 0u;
 
     if (!vtx || !normals || !mv || count == 0u) {
         return sq;
@@ -485,31 +594,36 @@ static inline uint32_t hacc_pal_turbo_vtx_send_strip(const ksma_mesh_vtx_t *vtx,
     if (hdr) {
         sq = ksma_sqsend_hdr(sq, hdr);
     }
-    sx = mv->sx;
-    neg_sy = -mv->sy;
-    cx = mv->cx;
-    cy = mv->cy;
-    zs = mv->zs;
-    for (k = 0u; k < count; ++k) {
-        shz_vec3_t p;
-        shz_vec3_t n;
-        float inv;
-        uint32_t oargb;
+    for (; k + 1u < count; k += 2u) {
+        shz_vec3_t p0;
+        shz_vec3_t p1;
+        float inv0;
+        float inv1;
+        uint32_t o0;
+        uint32_t o1;
 
-        if (k + 2u < count) {
+        if (k + 3u < count) {
             SHZ_PREFETCH(&vtx[k + 2u]);
+            SHZ_PREFETCH(&vtx[k + 3u]);
             SHZ_PREFETCH(&normals[k + 2u]);
         }
-        p = shz_xmtrx_transform_point3(shz_vec3_init(vtx[k].x, vtx[k].y, vtx[k].z));
-        inv = shz_invf_fsrra(p.z);
-        n = shz_vec3_init(normals[k][0], normals[k][1], normals[k][2]);
-        oargb = (vtx[k].spare == HACC_PAL_VTX_MATTE)
-                ? 0u : hacc_pal_rim_sample_f32(rim_lut, n, view_s63);
-        sq = ksma_sqsend_vtx_oargb(sq, vtx[k].cmd,
-                                   shz_fmaf(p.x * sx, inv, cx),
-                                   shz_fmaf(p.y * neg_sy, inv, cy),
-                                   inv * zs, vtx[k].u, vtx[k].v,
-                                   vtx[k].argb, oargb);
+        p0 = shz_xmtrx_transform_point3(shz_vec3_init(vtx[k].x, vtx[k].y, vtx[k].z));
+        p1 = shz_xmtrx_transform_point3(
+            shz_vec3_init(vtx[k + 1u].x, vtx[k + 1u].y, vtx[k + 1u].z));
+        inv0 = shz_invf_fsrra(p0.z);
+        o0 = hacc_pal_rim_fast_(rim_tbl, vtx[k].spare, normals[k], view_s63);
+        inv1 = shz_invf_fsrra(p1.z);
+        o1 = hacc_pal_rim_fast_(rim_tbl, vtx[k + 1u].spare, normals[k + 1u], view_s63);
+        sq = hacc_pal_emit_vtx_(sq, &vtx[k], p0, inv0, mv, o0);
+        sq = hacc_pal_emit_vtx_(sq, &vtx[k + 1u], p1, inv1, mv, o1);
+    }
+    if (k < count) {
+        const shz_vec3_t p0 = shz_xmtrx_transform_point3(
+            shz_vec3_init(vtx[k].x, vtx[k].y, vtx[k].z));
+        const float inv0 = shz_invf_fsrra(p0.z);
+        const uint32_t o0 = hacc_pal_rim_fast_(rim_tbl, vtx[k].spare, normals[k], view_s63);
+
+        sq = hacc_pal_emit_vtx_(sq, &vtx[k], p0, inv0, mv, o0);
     }
     return sq;
 }
@@ -577,14 +691,17 @@ static inline void hacc_pal_shade_bank_tuned(uint32_t bank,
                                              shz_vec3_t light_dir,
                                              shz_sincos_t yaw_sc) {
     const uint32_t base = (bank & HACC_PAL_BANK_MASK) * HACC_PAL_ENTRIES;
+    hacc_pal_shade_ctx_t ctx;
     uint32_t e;
 
     if (!lut || !tune) {
         return;
     }
+    hacc_pal_shade_ctx_init_(&ctx, env_cfg, tune);
     for (e = 0u; e < HACC_PAL_ENTRIES; ++e) {
+        hacc_pal_lut_prefetch_next_(lut, e);
         pvr_set_pal_entry(base + e,
-                          hacc_pal_shade_entry_tuned_(lut, e, env_cfg, tune, light_dir, yaw_sc));
+                          hacc_pal_shade_entry_ctx_(lut, e, &ctx, light_dir, yaw_sc));
     }
 }
 
@@ -600,16 +717,21 @@ static inline void hacc_pal_shade_bank_split(uint32_t bank,
                                              shz_vec3_t light_dir,
                                              shz_sincos_t yaw_sc) {
     const uint32_t base = (bank & HACC_PAL_BANK_MASK) * HACC_PAL_ENTRIES;
+    hacc_pal_shade_ctx_t metal_ctx;
+    hacc_pal_shade_ctx_t matte_ctx;
     uint32_t e;
 
     if (!lut || !metal_tune || !matte_tune) {
         return;
     }
+    hacc_pal_shade_ctx_init_(&metal_ctx, env_cfg, metal_tune);
+    hacc_pal_shade_ctx_init_(&matte_ctx, env_cfg, matte_tune);
     for (e = 0u; e < HACC_PAL_ENTRIES; ++e) {
-        const hacc_pal_tune_t *et = (lut->mask[e] == 0u) ? matte_tune : metal_tune;
+        const hacc_pal_shade_ctx_t *et = (lut->mask[e] == 0u) ? &matte_ctx : &metal_ctx;
 
+        hacc_pal_lut_prefetch_next_(lut, e);
         pvr_set_pal_entry(base + e,
-                          hacc_pal_shade_entry_tuned_(lut, e, env_cfg, et, light_dir, yaw_sc));
+                          hacc_pal_shade_entry_ctx_(lut, e, et, light_dir, yaw_sc));
     }
 }
 

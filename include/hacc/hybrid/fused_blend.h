@@ -49,9 +49,9 @@ typedef struct hacc_fused_cfg {
 
 /* Clamp float RGB channels to 0..255 and pack an opaque ARGB8888 colour. */
 static inline uint32_t hacc_fused_pack_rgb_(float r, float g, float b) {
-    const uint32_t cr = (uint32_t)shz_clampf(r, 0.0f, 255.0f);
-    const uint32_t cg = (uint32_t)shz_clampf(g, 0.0f, 255.0f);
-    const uint32_t cb = (uint32_t)shz_clampf(b, 0.0f, 255.0f);
+    const uint32_t cr = (uint32_t)(int32_t)shz_clampf(r, 0.0f, 255.0f);
+    const uint32_t cg = (uint32_t)(int32_t)shz_clampf(g, 0.0f, 255.0f);
+    const uint32_t cb = (uint32_t)(int32_t)shz_clampf(b, 0.0f, 255.0f);
 
     return HACC_FUSED_ALPHA_OPAQUE | (cr << 16) | (cg << 8) | cb;
 }
@@ -116,6 +116,7 @@ static inline uint32_t hacc_fused_sample_env(const uint32_t *env_map,
                                              float gain_r,
                                              float gain_g,
                                              float gain_b) {
+    const float side_f = (float)(int32_t)env_side;
     uint32_t x;
     uint32_t y;
     uint32_t rgb;
@@ -126,12 +127,12 @@ static inline uint32_t hacc_fused_sample_env(const uint32_t *env_map,
     if (!env_map || env_side == 0u) {
         return HACC_FUSED_ALPHA_OPAQUE;
     }
-    x = (uint32_t)(shz_clampf(u, 0.0f, HACC_FUSED_UV_MAX) * (float)env_side);
-    y = (uint32_t)(shz_clampf(v, 0.0f, HACC_FUSED_UV_MAX) * (float)env_side);
+    x = (uint32_t)(int32_t)(shz_clampf(u, 0.0f, HACC_FUSED_UV_MAX) * side_f);
+    y = (uint32_t)(int32_t)(shz_clampf(v, 0.0f, HACC_FUSED_UV_MAX) * side_f);
     rgb = env_map[y * env_side + x];
-    er = (float)((rgb >> 16) & HACC_FUSED_CHANNEL_MAX) * gain_r;
-    eg = (float)((rgb >> 8) & HACC_FUSED_CHANNEL_MAX) * gain_g;
-    eb = (float)(rgb & HACC_FUSED_CHANNEL_MAX) * gain_b;
+    er = (float)(int32_t)((rgb >> 16) & HACC_FUSED_CHANNEL_MAX) * gain_r;
+    eg = (float)(int32_t)((rgb >> 8) & HACC_FUSED_CHANNEL_MAX) * gain_g;
+    eb = (float)(int32_t)(rgb & HACC_FUSED_CHANNEL_MAX) * gain_b;
     return hacc_fused_pack_rgb_(er, eg, eb);
 }
 
