@@ -392,6 +392,18 @@ test-bloom-host: tests/test_hacc_bloom.c $(HACC_HDRS) | $(OUT_DIR)
 
 test-host: test-bloom-host
 
+# Host test of the toon ramp the chip looks up at every pixel.
+CEL_RAMP_HOST_TEST = $(OUT_DIR)/test_cel_ramp
+
+.PHONY: test-cel-ramp-host
+
+test-cel-ramp-host: tests/test_cel_ramp.c $(HACC_HDRS) | $(OUT_DIR)
+	$(HOST_CC) -std=gnu11 -Werror $(CORRIDOR_HOST_FLAGS) tests/test_cel_ramp.c \
+		-o $(CEL_RAMP_HOST_TEST)
+	$(CEL_RAMP_HOST_TEST)
+
+test-host: test-cel-ramp-host
+
 # Host test of the hybrid material-blend headers: 3-tier LOD, S3 masked PAL8, and fused blend.
 MAT_BLEND_HOST_TEST = $(OUT_DIR)/test_hacc_material_blend
 
