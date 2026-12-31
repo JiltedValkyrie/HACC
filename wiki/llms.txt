@@ -19,6 +19,7 @@
 - [Canopy lightshafts and fog-gas](canopy_shafts.md): Zero-VRAM additive canopy lightshaft ribbons and soft grounded dust/fog-gas fade helper
 - [PS2 post-process chain](ps2_post_chain.md): Non-blocking VRAM-gated post-process coordinator with PVR-072-safe exposure split and vignette
 - [Surface materials](pbr-materials.md): How to give a mesh a lit material drawn as layers over its own triangles: texture baking, the material routines, light words, the draw order and the rules the chip sets
+- [Material blend and 3-tier LOD](material-blend-lod.md): Dynamic masked `PAL8BPP` palette shading, single-pass fused diffuse+env shading, per-slot visor/chrome lock, and recommended 3-tier distance LOD (`PALETTE_BUMP` -> `PALETTE_FLAT` -> `FLAT_OPAQUE`) with retail benchmarks
 - [Twin sun bloom guide](twin-sun-bloom-guide.md): Walk-through of the 640 x 480 bloom demo: its passes, its settings, its pitfalls and its asset credit
 - [Screen bloom](bloom.md) covers bank selection, stride and submission.
 - [Moving to the current bloom](bloom-migration.md): Header moves since the early layout and what to change in the includes
@@ -48,7 +49,8 @@
 - [include/hacc/effects/volume/](../include/hacc/effects/volume/): Volumetric cloud: noise, density bake and lit slices
 - [include/hacc/graph/](../include/hacc/graph/): Node descriptions and a layer and time estimate for a visual graph editor
 - [include/hacc/ui/](../include/hacc/ui/): The performance display every demo draws, and its baked font
-- [include/hacc/hybrid/](../include/hacc/hybrid/): Optional helpers that run on the CPU for each vertex or triangle (cartoon shade colour, cloud lobe colour, outline extrusion, bump light word). `hacc.h` does not include them; include them yourself
+- [hybrid/](../include/hacc/hybrid/): Optional SH-4 helpers for cel shading, cloud lobes,
+  outlines and bump lighting. Include the headers directly.
 
 ## Samples, demos and probes
 

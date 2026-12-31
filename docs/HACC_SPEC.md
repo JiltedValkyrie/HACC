@@ -12,7 +12,15 @@ Every header in `include/hacc/` belongs strictly to one layer:
 2. **`math/`**: Atomic Holly ALU operations (`blend_alu.h`, `lut_pal.h`, `yuv_signed.h`, `trig_bump.h`, `fog_ramp.h`, `mip_blur.h`, `compare.h`, `sample.h`). Each arithmetic node in the node catalogue (`tools/hacc_nodes.json`) names the header here that implements it.
 3. **`effects/`**: Composable Unreal-style **Material Functions** (`effects/post/` for full-screen passes: `cel_ink.h`, `bloom_wide.h`, `neon_edge.h`, `thermal.h`; `effects/volume/vol_cloud.h`; `effects/material/` for toon shading on the graphics chip: the palette-ramp shader in `cel_shade.h` and the ink-hull polygon headers in `cel_outline.h`) built from `core/` and `math/` primitives.
 4. **`graph/`**: Node descriptions (`node_meta.h`), pin types, and `hacc_graph_estimate_us`, which estimates the layers and GPU time of a list of nodes. The estimate is a planning figure, not a measurement.
-5. **`hybrid/`** (optional): Helpers that run on the SH-4 once for each vertex or each draw, never for each pixel. `cel_shade_vtx.h` gives a vertex its three-band toon colour (`hacc_cel_shade_rgb`, `hacc_cel_palette_t`), `cloud_lobe_vtx.h` colours a vertex of a cloud built from shaded lobes (`hacc_fx_vol_cloud_shade_lobe_vtx`, `hacc_cloud_ramp_t`), and `outline_extrude.h` pushes a vertex out along its normal to build an ink hull (`hacc_outline_extrude_vtx`). `hacc/hacc.h` does not include this layer and nothing in `core/`, `math/`, `effects/` or `graph/` depends on it: include the header you want yourself, for example `#include "hacc/hybrid/cel_shade_vtx.h"`.
+5. **`hybrid/`** contains optional SH-4 helpers. Include each header directly.
+   Neither `hacc/hacc.h` nor the four layers above depend on these helpers.
+
+   - `cel_shade_vtx.h` selects a vertex colour with `hacc_cel_shade_rgb` and `hacc_cel_palette_t`.
+   - `cel_ramp.h` stores the ramp in `hacc_cel_ramp_t`. The PVR samples it per pixel using the
+     interpolated light level and the vertex colours from `hacc_cel_ramp_tint`.
+   - `cloud_lobe_vtx.h` shades cloud vertices with `hacc_fx_vol_cloud_shade_lobe_vtx` and
+     `hacc_cloud_ramp_t`.
+   - `outline_extrude.h` moves vertices along their normals with `hacc_outline_extrude_vtx`.
 
 All per-pixel work runs on the graphics chip through `core/`, `math/` and `effects/`. The SH-4 only prepares vertices and draws, and `hybrid/` is where HACC's own helpers for that live.
 

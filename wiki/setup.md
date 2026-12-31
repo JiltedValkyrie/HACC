@@ -136,7 +136,9 @@ You can vendor HACC into your tree, add it as a git submodule, or fetch it as a 
    | `<sh4der-pvr>/third_party/kosmaths/include` | KOSMOS Maths |
 
 3. Include `hacc/hacc.h`. It brings in the `core/`, `math/`, `effects/`, `ui/` and `graph/` headers.
-4. The helpers that run on the SH-4 CPU for each vertex are optional and are not part of `hacc/hacc.h`. Include them yourself if you use them: `hacc/hybrid/cel_shade_vtx.h`, `hacc/hybrid/cloud_lobe_vtx.h` and `hacc/hybrid/outline_extrude.h`.
+4. Include optional SH-4 helpers directly. For example, use `#include "hacc/hybrid/cel_ramp.h"`
+   for per-pixel cel shading. The other headers include `cel_shade_vtx.h`, `cloud_lobe_vtx.h`
+   and `outline_extrude.h`. The main `hacc/hacc.h` header omits this directory.
 5. Compile with `kos-cc` and link `libsh4der_core.a` and `libsh4zam.a`.
 6. Add the HACC credit and the dependency notices to your project's credits or third-party notices.
 

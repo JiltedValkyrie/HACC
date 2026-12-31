@@ -12,7 +12,10 @@ Code is partitioned into four non-circular layers under `include/hacc/hacc.h`, p
 - **`math/` (`blend_alu.h`, `compare.h`, `sample.h`, `lut_pal.h`, `yuv_signed.h`, `trig_bump.h`, `fog_ramp.h`, `mip_blur.h`)**: Atomic Holly ALU operations matching **KOSMOS Designer** graph nodes 1-to-1.
 - **`effects/` (`post/` for screen effects, `volume/` for clouds, `material/` for surface toon shading)**: Composable UE5-style Material Functions built purely from `core/` and `math/`.
 - **`graph/` (`node_meta.h`, `tools/hacc_nodes.json`)**: Machine-readable node schemas, typed pins, and GPU TSP/VRAM budget metadata for KOSMOS Designer.
-- **`hybrid/` (`cel_shade_vtx.h`, `cloud_lobe_vtx.h`, `outline_extrude.h`)**: Optional SH-4 helpers that run once for each vertex or draw (toon bands in the vertex colour, cloud lobe colour, ink-hull extrusion). Not included by `hacc/hacc.h`, and never needed by the four layers above, which do all per-pixel work on the graphics chip.
+- **`hybrid/`** contains optional SH-4 helpers for vertex lighting, outlines and bump mapping.
+  `cel_shade_vtx.h` selects a colour band per vertex. `cel_ramp.h` supplies a texture coordinate
+  so the PVR can select the colour per pixel. The four layers above have no dependency on
+  `hybrid/`, and `hacc/hacc.h` omits it.
 
 ## 2. Register Model
 

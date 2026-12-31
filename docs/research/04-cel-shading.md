@@ -73,7 +73,9 @@ So a full-screen layer at 640 x 480 is out of budget; edge work stays at 192 x 1
 8. **Per-vertex band colour interpolates.** If `hacc_cel_shade_rgb` is used per vertex with
    Gouraud shading, the PVR blends between bands and the edge is a soft gradient across the
    triangle, not a hard cel edge. The demos hide this by using one flat colour per triangle,
-   which then makes band edges follow triangle edges.
+   which makes band boundaries follow the mesh. With `hybrid/cel_ramp.h`, the PVR interpolates
+   the light level across each triangle before sampling the ramp.
+   [Compare both methods in Flycast with the same mesh and light](../media/cel-ramp.png).
 9. **Duplicate constants.** `HACC_CEL_LUT_ENTRIES` and `HACC_CEL_BANK_MASK`
    (`cel_shade.h:25-28`) repeat `HACC_LUT_SIZE` and `HACC_LUT_BANK_MASK` (`lut_pal.h:21-23`).
 10. **Colour clamp is an inverted step with a coupling.** From `compare.h:28-36`: with lo > hi,
