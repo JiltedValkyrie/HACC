@@ -168,10 +168,7 @@ static inline void birds_pose(const hen_pose_t *hen, unsigned bird) {
 }
 
 /* Three indexed batches per bird. The store queue kernel stamps strip ends. */
-static inline void birds_draw(const hen_pose_t *hens) {
-    for (unsigned i = 0; i < HEN_COUNT; ++i) {
-        birds_pose(&hens[i], i);
-    }
+static inline void birds_draw(void) {
     uint32_t sq = ksma_sqsend_begin();
     sq = ksma_sqsend_hdr(sq, &birds_hdr_);
     for (unsigned i = 0; i < HEN_COUNT; ++i) {

@@ -17,6 +17,7 @@
 #include "feathers.h"
 #include "shadows.h"
 #include "metrics.h"
+#include "pipeline.h"
 
 #define HUD_DEPTH 100.0f
 #define CAL_PAIRS 8u
@@ -91,40 +92,31 @@ static void advance(uint64_t elapsed) {
     }
 }
 
-/* Read each completed pass separately. The shadow map is a second PVR render. */
-static bool gpu_sample(uint32_t *gpu) {
-    pvr_stats_t stats;
-    if (sh4der_pvrx_wait_idle() != 0 || pvr_get_stats(&stats) != 0) {
-        return false;
-    }
-    *gpu += (uint32_t)(stats.rnd_last_time / NS_PER_US);
-    return true;
-}
-
-static bool frame(uint64_t start, bool overlay, uint32_t *cpu, uint32_t *gpu) {
-    *cpu = 0;
-    *gpu = 0;
-    if (show_shadows) {
-        if (!shadows_render(poses)) {
-            return false;
-        }
-        *cpu = (uint32_t)(timer_us_gettime64() - start);
-        if (!gpu_sample(gpu)) {
-            return false;
-        }
-        start = timer_us_gettime64();
-    }
-    pvr_set_bg_color(0.18f, 0.20f, 0.24f);
-    sh4der_pvrx_scene_begin();
-    pvr_list_begin(PVR_LIST_OP_POLY);
-    room_draw();
+/* The previous screen render can still be reading the shadow texture here.
+ * All preparation writes ordinary RAM. Only the PVR writes the texture, in submission order.
+ */
+static void prepare_geometry(void) {
     prepare_rotation(poses);
     if (compare_light && show_hud) {
         light_pair(poses);
     } else {
         light_cached(poses);
     }
-    birds_draw(poses);
+    for (unsigned i = 0; i < HEN_COUNT; ++i) {
+        birds_pose(&poses[i], i);
+    }
+    if (show_coat) {
+        feathers_prepare();
+    }
+}
+
+static bool submit_screen(bool overlay, uint32_t *cpu) {
+    const uint64_t start = timer_us_gettime64();
+    pvr_set_bg_color(0.18f, 0.20f, 0.24f);
+    sh4der_pvrx_scene_begin();
+    pvr_list_begin(PVR_LIST_OP_POLY);
+    room_draw();
+    birds_draw();
     pvr_list_finish();
     pvr_list_begin(PVR_LIST_TR_POLY);
     if (show_shadows) {
@@ -139,7 +131,54 @@ static bool frame(uint64_t start, bool overlay, uint32_t *cpu, uint32_t *gpu) {
         light_label(&hud, HUD_DEPTH);
     }
     pvr_list_finish();
-    return sh4der_pvrx_scene_finish() >= 0 && gpu_sample(gpu);
+    return sh4der_pvrx_scene_finish() >= 0;
+}
+
+/* Calibration measures the screen pass alone. Its HUD discount excludes the shadow map. */
+static bool calibration_frame(bool overlay, uint32_t *cpu, uint32_t *gpu) {
+    pvr_stats_t stats;
+    *cpu = 0;
+    prepare_geometry();
+    if (!submit_screen(overlay, cpu) || sh4der_pvrx_wait_idle() != 0
+        || pvr_get_stats(&stats) != 0) {
+        return false;
+    }
+    *gpu = (uint32_t)(stats.rnd_last_time / NS_PER_US);
+    return true;
+}
+
+/* Wait only until KOS has latched each target and background colour. The next TA buffer
+ * can then accept strips while the PVR renders the first one.
+ */
+static bool frame(uint64_t start, uint32_t *cpu, uint32_t *gpu, bool *valid) {
+    uint32_t screen_us;
+    uint32_t shadow_us = 0;
+    bool screen_valid;
+    bool shadow_valid = true;
+    prepare_geometry();
+    if (show_shadows && !shadows_render(poses)) {
+        return false;
+    }
+    *cpu = (uint32_t)(timer_us_gettime64() - start);
+    if (show_shadows && !pass_started(&screen_us, &screen_valid)) {
+        return false;
+    }
+    if (!submit_screen(show_hud, cpu)) {
+        return false;
+    }
+    if (show_shadows) {
+        if (!pass_started(&shadow_us, &shadow_valid)) {
+            return false;
+        }
+    } else if (!pass_started(&screen_us, &screen_valid)) {
+        return false;
+    }
+    *gpu = prior_shadow_us + screen_us;
+    *valid = have_display && prior_shadow_valid && screen_valid;
+    prior_shadow_us = shadow_us;
+    prior_shadow_valid = shadow_valid;
+    have_display = true;
+    return true;
 }
 
 /* Freeze the walk so both sides of each calibration pair draw identical geometry. */
@@ -149,16 +188,19 @@ static bool calibrate(void) {
     uint32_t cpu;
     uint32_t gpu;
     advance(0);
-    if (!frame(timer_us_gettime64(), false, &cpu, &gpu)) {
+    if (!shadows_render(poses) || sh4der_pvrx_wait_idle() != 0) {
+        return false;
+    }
+    if (!calibration_frame(false, &cpu, &gpu)) {
         return false;
     }
     hacc_hud_sample(&hud, timer_us_gettime64(), cpu, gpu, 0);
     for (unsigned i = 0; i < CAL_PAIRS; ++i) {
-        if (!frame(timer_us_gettime64(), false, &cpu, &gpu)) {
+        if (!calibration_frame(false, &cpu, &gpu)) {
             return false;
         }
         bare += gpu;
-        if (!frame(timer_us_gettime64(), true, &cpu, &gpu)) {
+        if (!calibration_frame(true, &cpu, &gpu)) {
             return false;
         }
         shown += gpu;
@@ -174,11 +216,10 @@ static bool run(void) {
         return false;
     }
     henr_reset(&hen_world, HEN_COUNT, HENR_EYES);
-    compare_light = false;
-    if (!calibrate()) {
+    if (!calibrate() || !pipeline_start()) {
         return false;
     }
-    compare_light = true;
+    uint32_t previous_cpu = 0;
     hacc_hud_restart_average(&hud);
     uint64_t last = timer_ns_gettime64();
     uint32_t held = 0;
@@ -204,23 +245,25 @@ static bool run(void) {
             show_hud = !show_hud;
         }
         if (pressed & (CONT_DPAD_LEFT | CONT_DPAD_UP | CONT_A | CONT_B)) {
+            have_display = false;
             hacc_hud_restart_average(&hud);
         }
         const uint64_t now = timer_ns_gettime64();
         advance(now - last);
         camera(pad, pressed, shz_fminf((float)(now - last) * NS_TO_SECONDS, 0.1f));
+        const uint64_t elapsed = (now - last) / NS_PER_US;
         last = now;
         uint32_t cpu;
         uint32_t gpu;
-        if (!frame(now / NS_PER_US, show_hud, &cpu, &gpu)) {
+        bool valid;
+        if (!frame(now / NS_PER_US, &cpu, &gpu, &valid)) {
             return false;
         }
-        if (show_hud) {
-            const uint64_t end = timer_us_gettime64();
-            const uint64_t elapsed = end - now / NS_PER_US;
+        if (show_hud && valid) {
             const uint32_t rate = elapsed ? (uint32_t)(FPS_TENTHS / elapsed) : 0;
-            hacc_hud_sample(&hud, end, cpu, gpu, rate);
+            hacc_hud_sample(&hud, now / NS_PER_US, previous_cpu, gpu, rate);
         }
+        previous_cpu = cpu;
     }
 }
 
@@ -238,6 +281,7 @@ int main(void) {
     pvr_set_bg_color(0.18f, 0.20f, 0.24f);
     const bool ok = run();
     sh4der_pvrx_wait_idle();
+    pipeline_stop();
     hacc_hud_shutdown(&hud);
     shadows_shutdown();
     birds_shutdown();

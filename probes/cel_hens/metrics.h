@@ -10,7 +10,7 @@
 #define LIGHT_WINDOW 60u
 #define LIGHT_LABEL_SIZE 64u
 
-static bool compare_light = true;
+static bool compare_light;
 static bool mismatch;
 static unsigned pairs;
 static uint64_t full_us;

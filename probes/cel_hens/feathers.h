@@ -14,7 +14,8 @@
 static pvr_ptr_t coat_tex;
 static pvr_poly_hdr_t coat_hdr;
 static sh4der_fur_shell_t coat[COAT_LAYERS];
-static ksma_sqsend_rec_t strands[PSM_TOWN_HEN_V];
+/* Keep both layers in RAM so the SH-4 can prepare them while the PVR renders. */
+static ksma_sqsend_rec_t coats[HEN_COUNT][COAT_LAYERS][TAIL_START + TAIL_VERTS];
 static bool feathers_init(void) {
     static uint16_t pixels[COAT_SIZE * COAT_SIZE] __attribute__((aligned(32)));
     sh4der_fur_params_t params;
@@ -45,6 +46,7 @@ static bool feathers_init(void) {
 
 /* Extrude along the same smooth normals used for the ramp. Each face has its own UV grid. */
 static void coat_part(unsigned h, unsigned layer, unsigned first, unsigned width) {
+    ksma_sqsend_rec_t *strands = coats[h][layer];
     const sh4der_fur_shell_t *shell = &coat[layer];
     const float step = shz_invf((float)(width - 1u));
     const float shift = layer * 0.25f;
@@ -68,19 +70,27 @@ static void coat_part(unsigned h, unsigned layer, unsigned first, unsigned width
     }
 }
 
-static void feathers_draw(void) {
+static void feathers_prepare(void) {
     for (unsigned h = 0; h < HEN_COUNT; ++h) {
         for (unsigned layer = 0; layer < COAT_LAYERS; ++layer) {
             coat_part(h, layer, 0, 4);
             coat_part(h, layer, TAIL_START, 3);
-            uint32_t sq = ksma_sqsend_begin();
-            sq = ksma_sqsend_hdr(sq, &coat_hdr);
+        }
+    }
+}
+
+static void feathers_draw(void) {
+    uint32_t sq = ksma_sqsend_begin();
+    sq = ksma_sqsend_hdr(sq, &coat_hdr);
+    for (unsigned h = 0; h < HEN_COUNT; ++h) {
+        for (unsigned layer = 0; layer < COAT_LAYERS; ++layer) {
+            const ksma_sqsend_rec_t *strands = coats[h][layer];
             sq = ksma_sqsend_model_batch(sq, strands, psm_town_hen_sv, BODY_ROWS, 8);
             sq = ksma_sqsend_model_batch(sq, strands, psm_town_hen_sv + MEDIUM_START,
                                          TAIL_ROWS, 6);
-            ksma_sqsend_end(sq);
         }
     }
+    ksma_sqsend_end(sq);
 }
 
 static void feathers_shutdown(void) {
