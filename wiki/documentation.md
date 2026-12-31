@@ -36,6 +36,7 @@ Include the hybrid headers for the effects you use.
   `hacc_cel_shade_rgb`.
 - [`cel_ramp.h`](../include/hacc/hybrid/cel_ramp.h) supplies the light coordinate with
   `hacc_cel_ramp_u` and the surface colours with `hacc_cel_ramp_tint`.
+  See [Cel ramp shading](cel-ramp.md) for setup, recommended settings and lighting caches.
   Contribution: [Evil Frenchie](https://github.com/JiltedValkyrie/HACC/pull/1).
 - [`cloud_lobe_vtx.h`](../include/hacc/hybrid/cloud_lobe_vtx.h) shades cloud vertices with
   `hacc_fx_vol_cloud_shade_lobe_vtx`.

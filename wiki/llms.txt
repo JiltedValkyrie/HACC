@@ -8,6 +8,8 @@
 
 ## Wiki pages
 
+- [Cel ramp shading](cel-ramp.md): Ramp setup, recommended settings and renderer lighting caches.
+
 - [Wiki home](README.md): Short overview of HACC and an index of the pages below
 - [Setup](setup.md): How to run the host test, fetch the pinned dependencies, build the Dreamcast programs and send one to a console
 - [Documentation](documentation.md): How the library is organised, the registers it exposes, and how to write a pass in C or in assembly text

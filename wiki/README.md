@@ -19,6 +19,7 @@ This wiki is for programmers who build Dreamcast software with KallistiOS and wa
 | [Setup](setup.md) | How to run the tests on a PC (`make test-host`), fetch the libraries the Dreamcast programs need (`make deps`), build the demos and hardware test programs (`make all`), and send one to a console. |
 | [Documentation](documentation.md) | How the headers in `include/hacc/` are organised, what each group is for, and how to write a short program for the chip as assembly text with `hacc_asm`. |
 | [PVR effect budgets](effect-budgets.md) | Share GPU time across effects at 60 or 30 FPS. |
+| [Cel ramp shading](cel-ramp.md) | Colour bands, recommended settings and lighting cache guidance. |
 | [Recommended Settings](recommended-settings.md) | The settings that are known to work on a console, and the hardware faults to steer around. |
 | [Tactical Thermal & NVG Visor](tac_thermal.md) | Zero-readback dual-bank `PAL8BPP` thermal imaging and phosphor night-vision ramps with grain/scanline overlay. |
 | [Depth-Gated Depth of Field](dof_depth.md) | Hardware ISP Z-gated Depth of Field using a separate blur target, plus radial scope focus ring. |

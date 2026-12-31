@@ -144,6 +144,8 @@ You can vendor HACC into your tree, add it as a git submodule, or fetch it as a 
 
 [Documentation](documentation.md) describes the headers.
 
+[Cel ramp shading](cel-ramp.md) covers ramp setup and the renderer cache used by the hen demo.
+
 ## 5. Run a build on a Dreamcast
 
 You need a Dreamcast with a Broadband Adapter running `dcload-ip`, and `dc-tool-ip` on your PC. The console shows its IP address on screen.

@@ -6,6 +6,14 @@ This page lists the settings to start from when you build a scene with HACC: how
 
 Every timing quoted here is copied from [Benchmarks](benchmarks.md), which records what was measured on a retail console and with which demo. If you change a demo, measure again; do not rely on these figures for different content.
 
+## Cel ramp shading
+
+Start with a 64 by 8 RGB565 ramp, bilinear filtering, clamped UVs and smooth mesh normals.
+The [cel ramp effect page](cel-ramp.md) covers the band settings, setup and cache refresh rules.
+Sharing identical normals and retaining unchanged lighting reduced cel lighting preparation
+time by roughly 20 to 30 percent in the hen demo on real hardware. The saving comes from the
+renderer cache. The shared ramp helper remains unchanged. Measure each scene separately.
+
 ## Terms used on this page
 
 | Term | Meaning |
