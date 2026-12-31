@@ -36,6 +36,7 @@ Include the hybrid headers for the effects you use.
   `hacc_cel_shade_rgb`.
 - [`cel_ramp.h`](../include/hacc/hybrid/cel_ramp.h) supplies the light coordinate with
   `hacc_cel_ramp_u` and the surface colours with `hacc_cel_ramp_tint`.
+  Contribution: [Evil Frenchie](https://github.com/JiltedValkyrie/HACC/pull/1).
 - [`cloud_lobe_vtx.h`](../include/hacc/hybrid/cloud_lobe_vtx.h) shades cloud vertices with
   `hacc_fx_vol_cloud_shade_lobe_vtx`.
 - [`outline_extrude.h`](../include/hacc/hybrid/outline_extrude.h) expands the outline mesh with
