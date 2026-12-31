@@ -28,7 +28,20 @@ Each header belongs to one layer. A layer only uses the layers above it in this 
 | `effects/` | `post/`: [`cel_ink.h`](../include/hacc/effects/post/cel_ink.h), [`bloom.h`](../include/hacc/effects/post/bloom.h), [`neon_edge.h`](../include/hacc/effects/post/neon_edge.h), [`thermal.h`](../include/hacc/effects/post/thermal.h). `material/`: [`cel_shade.h`](../include/hacc/effects/material/cel_shade.h), [`cel_outline.h`](../include/hacc/effects/material/cel_outline.h), [`pbr_material.h`](../include/hacc/effects/material/pbr_material.h). `volume/`: [`vol_cloud.h`](../include/hacc/effects/volume/vol_cloud.h) | Finished effects built from `core/` and `math/`. `post/` works on a finished picture. `material/` works on the surface of a mesh: cartoon shading done by the chip (a lookup-table shader and the polygon headers for ink outlines), and lit surface materials such as brick, stone, ground and wood, drawn as layers over the mesh's own triangles (see [Surface Materials](pbr-materials.md)). `volume/` is clouds |
 | `ui/` | [`perf_hud.h`](../include/hacc/ui/perf_hud.h) | An on-screen panel that shows CPU time, GPU time, memory and frame rate |
 | `graph/` | [`node_meta.h`](../include/hacc/graph/node_meta.h) | A C description of a node and `hacc_graph_estimate_us`, which estimates the GPU time of a chain of nodes. The estimate is a planning figure, not a measurement |
-| `hybrid/` (optional) | [`cel_shade_vtx.h`](../include/hacc/hybrid/cel_shade_vtx.h), [`cloud_lobe_vtx.h`](../include/hacc/hybrid/cloud_lobe_vtx.h), [`outline_extrude.h`](../include/hacc/hybrid/outline_extrude.h), [`bump_light_word.h`](../include/hacc/hybrid/bump_light_word.h) | Helpers that run on the SH-4 processor once for each vertex or triangle. `hacc_cel_shade_rgb` works out a three-band cartoon colour for a vertex. `hacc_fx_vol_cloud_shade_lobe_vtx` colours a vertex of a cloud built from rounded shapes. `hacc_outline_extrude_vtx` pushes a vertex outwards to build an ink outline. `hacc_bump_diffuse_words` and `hacc_bump_specular_words` work out, for each triangle of a mesh, the 32-bit value that tells the chip's bump mapping where the light is. No other layer needs them |
+| `hybrid/` | [Optional headers](../include/hacc/hybrid/) | SH-4 lighting and outlines |
+
+Include the hybrid headers for the effects you use.
+
+- [`cel_shade_vtx.h`](../include/hacc/hybrid/cel_shade_vtx.h) selects a band per vertex with
+  `hacc_cel_shade_rgb`.
+- [`cel_ramp.h`](../include/hacc/hybrid/cel_ramp.h) supplies the light coordinate with
+  `hacc_cel_ramp_u` and the surface colours with `hacc_cel_ramp_tint`.
+- [`cloud_lobe_vtx.h`](../include/hacc/hybrid/cloud_lobe_vtx.h) shades cloud vertices with
+  `hacc_fx_vol_cloud_shade_lobe_vtx`.
+- [`outline_extrude.h`](../include/hacc/hybrid/outline_extrude.h) expands the outline mesh with
+  `hacc_outline_extrude_vtx`.
+- [`bump_light_word.h`](../include/hacc/hybrid/bump_light_word.h) packs per-triangle lighting
+  with `hacc_bump_diffuse_words` and `hacc_bump_specular_words`.
 
 [`include/hacc/hacc.h`](../include/hacc/hacc.h) includes every layer except `hybrid/`. Include a `hybrid/` header yourself when you want it:
 

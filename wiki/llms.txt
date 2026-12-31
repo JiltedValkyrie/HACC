@@ -49,7 +49,8 @@
 - [include/hacc/effects/volume/](../include/hacc/effects/volume/): Volumetric cloud: noise, density bake and lit slices
 - [include/hacc/graph/](../include/hacc/graph/): Node descriptions and a layer and time estimate for a visual graph editor
 - [include/hacc/ui/](../include/hacc/ui/): The performance display every demo draws, and its baked font
-- [include/hacc/hybrid/](../include/hacc/hybrid/): Optional helpers that run on the CPU for each vertex or triangle (cartoon shade colour, cloud lobe colour, outline extrusion, bump light word). `hacc.h` does not include them; include them yourself
+- [hybrid/](../include/hacc/hybrid/): Optional SH-4 helpers for cel shading, cloud lobes,
+  outlines and bump lighting. Include the headers directly.
 
 ## Samples, demos and probes
 
